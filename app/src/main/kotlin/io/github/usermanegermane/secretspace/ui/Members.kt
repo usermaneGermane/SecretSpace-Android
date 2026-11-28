@@ -142,8 +142,9 @@ fun MembersScreen(state: AppState, vaultId: String) {
             step("Changing what ${q.username} may do…") { open.setRole(vaultId, q.username, role) }
         }
         is MemberAsk.Remove -> ConfirmDialog("Remove ${q.username}", "Remove ${q.username} from “$name”?\n\nThe vault " +
-            "gets a new key in the same step, so they can open nothing that is written from now on. What they have " +
-            "already seen they may have kept: change those passwords if it matters.\n\nThe vault is synced first." +
+            "gets a new key in the same step, so they can open nothing that is written from now on, and their " +
+            "devices delete their copy of the vault when they next sync. What they have already seen they may have " +
+            "noted down: change those passwords if it matters.\n\nThe vault is synced first." +
             unchecked(q.username), "Remove", danger = true, { ask = null }) {
             ask = null
             step("Removing ${q.username} and changing the key…") { open.changeKey(vaultId, listOf(q.username)) }

@@ -90,19 +90,55 @@ class SharingTest {
         assertEquals(setOf("Alarm", "Gate"), sitesIn(onBob).toSet())
         sync(open)                                                        // nothing left to merge after the rotation
 
-        // bob removed: a new key in the same step, and his PC keeps only what it had, marked
+        // bob removed: a new key in the same step, and his PC deletes its copy at its next sync
         open.add(team, "Safe", "me", "s4fe")
         open.changeKey(team, listOf("bob"))
         assertEquals(listOf("dave"), open.members(team).map { it.username })
         assertEquals("On the server — your other devices get it when they sync." to false, open.vaultStatus(team))
-        onBob = pcVaults("bob").getValue("Dave's team")
-        assertEquals(true, onBob["gone"])
-        assertFalse("Safe" in sitesIn(onBob), "nothing written after the removal reaches bob")
+        assertFalse("Dave's team" in pcVaults("bob"), "a removed member's PC keeps no copy")
         assertFailsWith<SyncError> { open.changeKey(team, listOf("bob")) }  // not a member any more
 
         // the phone's own copy opens with the new key, and dave's PC agrees
         val again = OpenAccount(open.account).also { it.load() }
         assertEquals(setOf("Alarm", "Gate", "Safe"), Entries.accountsOf(again.data.getValue(team)).map { it["site"] }.toSet())
         assertEquals(setOf("Alarm", "Gate", "Safe"), sitesIn(pcVaults("dave")["Dave's team"]).toSet())
+    }
+
+    /** Owner 2026-11-28: a member removed on the PC keeps no copy on the phone; an owner's copy is kept. */
+    @Test fun aRemovedMemberKeepsNoCopyOnThePhone() {
+        if (System.getenv("SECRETSPACE_LAB_REQUIRED") == "1") assertNotNull(labFile, "the lab server did not start")
+        assumeTrue(labFile != null, "no lab server (tools/lab_server.py)")
+        val dave = lab["dave"]!!.jsonObject.mapValues { it.value.jsonPrimitive.content }
+        val store = AccountStore(Files.createTempDirectory("dave-removed").toFile(), PasswordSecretStore())
+        val signed = AccountSync.signIn(store, lab["url"]!!.jsonPrimitive.content, lab["ca_file"]!!.jsonPrimitive.content,
+            "dave", dave.getValue("password"), dave.getValue("secret_key_text"))
+        val open = OpenAccount(signed.account).also { it.load() }
+        pc("make_vault", mapOf("who" to "bob", "name" to "Bob's box", "site" to "Locker", "password" to "l0ck"))
+        pc("share", mapOf("who" to "bob", "name" to "Bob's box", "to" to "dave", "role" to AccountStore.ROLE_EDITOR))
+        pc("make_vault", mapOf("who" to "bob", "name" to "Bob's shelf", "site" to "Shelf", "password" to "sh3lf"))
+        pc("share", mapOf("who" to "bob", "name" to "Bob's shelf", "to" to "dave", "role" to AccountStore.ROLE_OWNER))
+        assertTrue(sync(open).vaultList!!.added.containsAll(listOf("Bob's box", "Bob's shelf")))
+        val box = open.vaults().single { it.name == "Bob's box" }.id
+        val shelf = open.vaults().single { it.name == "Bob's shelf" }.id
+        val boxFile = open.account.vaultFile(box).path
+        assertTrue(boxFile.exists())
+
+        // removed by bob: the phone's copy goes at the next sync, once
+        pc("remove", mapOf("who" to "bob", "name" to "Bob's box", "member" to "dave"))
+        val report = sync(open)
+        assertEquals(listOf("Bob's box"), report.vaultList!!.removed)
+        assertEquals(emptyList(), report.vaultList!!.gone)
+        assertFalse(box in open.account.vaultIds())
+        assertFalse(box in open.data, "nothing of it is left in memory either")
+        assertFalse(boxFile.exists(), "nor on the phone's disk")
+        assertFalse(box in store.unlock("dave", dave.getValue("password")).vaultIds())
+        assertEquals(emptyList(), sync(open).vaultList!!.removed)
+
+        // a vault the phone's account owns too is kept when it disappears: it can be put back
+        pc("delete_vault", mapOf("who" to "bob", "name" to "Bob's shelf"))
+        val after = sync(open)
+        assertEquals(listOf("Bob's shelf"), after.vaultList!!.gone)
+        assertEquals(emptyList(), after.vaultList!!.removed)
+        assertEquals(listOf("Shelf"), Entries.accountsOf(open.data.getValue(shelf)).map { it["site"] })
     }
 }

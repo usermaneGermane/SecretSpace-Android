@@ -360,8 +360,10 @@ class AppState(private val context: Context) {
             try {
                 val report = withContext(Dispatchers.IO) { account.sync { _, _ -> null } }
                 val waiting = report.leftForLater
+                val listed = vaultListLines(report)
                 if (waiting.isNotEmpty()) say("Synced. Changes on both sides wait in " + waiting.joinToString(", ") +
                     ": press Sync to decide.")
+                else if (listed.isNotEmpty()) say(listed.joinToString("\n"))
             } catch (e: Exception) {
                 say("Sync did not run: ${e.message}")
             }
@@ -422,10 +424,20 @@ class AppState(private val context: Context) {
                 }
             }
         }
-        val lines = report.changes + report.leftForLater.map { "$it: left for the next Sync" } +
+        val lines = vaultListLines(report) + report.changes + report.leftForLater.map { "$it: left for the next Sync" } +
             report.tooNew.map { "$it: changed by a newer SecretSpace, nothing changed" } +
             report.readOnly.map { "$it: read only, nothing sent" }
         return if (lines.isEmpty()) "Up to date" else lines.joinToString("\n")
+    }
+
+    /** What happened to the list of vaults (the PC's sync summary). */
+    private fun vaultListLines(report: OpenAccount.SyncReport): List<String> {
+        val v = report.vaultList ?: return emptyList()
+        // the vault on screen may be one that was just removed
+        if (vaultId != ALL && open?.account?.vaultIds()?.contains(vaultId) != true) vaultId = open?.account?.personalId
+        return v.added.map { "New from the server: $it" } +
+            v.removed.map { "$it: no longer shared with you, so removed from this phone" } +
+            v.gone.map { "$it: deleted on another device, kept on this phone only (see Vaults)" }
     }
 
     // ------------------------------------------------------------------ the sync server

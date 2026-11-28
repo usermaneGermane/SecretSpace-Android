@@ -64,8 +64,11 @@ fun VaultsScreen(state: AppState) {
                     FlowRow(Modifier.fillMaxWidth()) {
                         LinkButton("Open", { state.vaultId = v.id; state.screen = Screen.Vault })
                         LinkButton("Activity", { state.screen = Screen.Activity(v.id) })
-                        if (open.whyNotShare(v.id).isEmpty()) LinkButton(if (owner) "Share" else "Members",
-                            { state.screen = Screen.Members(v.id) })
+                        // Always there, as the PC's Members button: when it cannot be shared yet it says why.
+                        if (!v.personal) LinkButton(if (owner) "Share" else "Members", {
+                            val why = open.whyNotShare(v.id)
+                            if (why.isEmpty()) state.screen = Screen.Members(v.id) else state.say(why)
+                        })
                         if (!v.personal && owner && !warning) LinkButton("Rename", { ask = VaultAsk.Rename(v.id, v.name) })
                         if (warning) LinkButton("Put back", {
                             state.change("Saving…") { o ->
