@@ -223,21 +223,25 @@ object AccountSync {
         val added = mutableListOf<String>()
         val uploaded = mutableListOf<String>()
         val gone = mutableListOf<String>()
+        /** Someone else's vaults, no longer this account's: deleted here. */
+        val removed = mutableListOf<String>()
         val renamed = mutableListOf<Pair<String, String>>()
         val rekeyed = mutableListOf<String>()
         val roles = mutableListOf<Pair<String, String>>()
         var serverTooOld = false
-        val any get() = added.isNotEmpty() || uploaded.isNotEmpty() || gone.isNotEmpty() || renamed.isNotEmpty() ||
-            rekeyed.isNotEmpty() || roles.isNotEmpty() || serverTooOld
+        val any get() = added.isNotEmpty() || uploaded.isNotEmpty() || gone.isNotEmpty() || removed.isNotEmpty() ||
+            renamed.isNotEmpty() || rekeyed.isNotEmpty() || roles.isNotEmpty() || serverTooOld
     }
 
     private fun yes(v: Boolean) = JsonPrimitive(v)
 
     /**
      * Make the list of vaults the same on this device and on the server
-     * (``server`` logged in); contents are synced afterwards. A vault gone
-     * from the server is kept here, marked: deleting someone's entries is
-     * their decision, not a sync's.
+     * (``server`` logged in); contents are synced afterwards. A vault of
+     * this account's (an owner) gone from the server is kept here, marked:
+     * deleting someone's entries is their decision, not a sync's. Someone
+     * else's vault gone from the list (this account was removed, or the
+     * owner deleted it) is deleted here too.
      */
     fun reconcileVaults(account: Account, server: AccountServer): VaultChanges {
         val changes = VaultChanges()
@@ -263,6 +267,14 @@ object AccountSync {
             var file = account.vaultFile(vaultId)
             val there = listed[vaultId]
             if (there == null) {
+                if (record.flag("on_server") && account.vaultRole(vaultId) != AccountStore.ROLE_OWNER) {
+                    // Someone else's vault, no longer listed for this account: it was removed from it, or an owner
+                    // deleted the vault. Its copy goes from this phone too (owner, 2026-11-28; the PC does the same).
+                    // An owner's copy is kept below, so a server that lost a vault cannot take it from everyone.
+                    account.deleteVault(vaultId)
+                    changes.removed += file.name
+                    continue
+                }
                 if (record.flag("on_server")) {
                     if (!record.flag("gone_from_server")) {
                         account.markVault(vaultId, "gone_from_server" to yes(true))

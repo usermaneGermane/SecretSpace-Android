@@ -1,7 +1,7 @@
 # SecretSpace for Android
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Early version (0.12): make an account
+a password manager with its own sync server. **Early version (0.13): make an account
 on the phone only or on your server, or sign in to one there; unlock with your
 fingerprint, and fill in logins in other apps.**
 
@@ -30,7 +30,8 @@ on your own network. The iPhone app is a separate project.
 | 13. Settings: appearance, sort, sync when I unlock, when it locks, the update check, the kit again | done (0.10.0) |
 | 14. All vaults in one list, and the vault picked for a new entry | done (0.11.0) |
 | 15. The finishing round: the 2FA code behind the master password, the shared mark, lint clean | done (0.12.0) |
-| 16. 1.0.0: after a test on a real phone | next |
+| 16. A removed member keeps no copy; Share in the vault menu too | done (0.13.0) |
+| 17. 1.0.0: after a test on a real phone | next |
 
 ## Installing
 
@@ -91,13 +92,15 @@ screen uses a colour of its own.
   shared with you, both confirmed with the master password. A vault deleted
   on another device is kept here, marked and not synced, until you delete
   it here too or put it back.
-- **Sharing** (Vaults → Share, or Members on a vault shared with you), as
+- **Sharing** (Vaults → Share, or ⋮ → Share on the vault you are in; Members on a vault shared with you), as
   the PC's Members window: your own fingerprint to read out; **Add a
   person** of the same server as editor, reader or owner, after you compare
   their fingerprint with them (that is what keeps a dishonest server from
   slipping in its own key); change someone's role; **Remove** someone, which
   gives the vault a new key in the same step so they can open nothing
-  written afterwards; **Change key**; **Check** a member whose fingerprint
+  written afterwards, and their devices delete their copy at their next sync
+  (a vault shared with you that you are removed from goes from this phone the
+  same way; one you own is kept); **Change key**; **Check** a member whose fingerprint
   this phone has not compared yet. The vault key reaches a member only
   wrapped to their own key, signed by yours.
 - **Activity** (menu → Activity, or Vaults → Activity), as the PC's Activity

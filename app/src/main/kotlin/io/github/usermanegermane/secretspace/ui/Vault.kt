@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import io.github.usermanegermane.secretspace.AppState
 import io.github.usermanegermane.secretspace.Prefs
 import io.github.usermanegermane.secretspace.Screen
+import secretspace.core.AccountStore
 import secretspace.core.Obj
 import secretspace.core.Py
 import secretspace.core.Times
@@ -86,6 +87,13 @@ fun VaultScreen(state: AppState) {
                     })
                     if (!all) DropdownMenuItem(text = { Text("Activity in “${current.name}”", style = Type.body) }, onClick = {
                         menu = false; state.screen = Screen.Activity(current.id)
+                    })
+                    // Sharing from here too, not only from Vaults (the owner could not find it, 2026-11-28).
+                    if (!all && !current.personal) DropdownMenuItem(text = { Text((if (current.role == AccountStore.ROLE_OWNER)
+                        "Share “${current.name}”…" else "Members of “${current.name}”"), style = Type.body) }, onClick = {
+                        menu = false
+                        val why = open.whyNotShare(current.id)
+                        if (why.isEmpty()) state.screen = Screen.Members(current.id) else state.say(why)
                     })
                     if (!all && current.canWrite) DropdownMenuItem(text = { Text("Import into “${current.name}”…", style = Type.body) },
                         onClick = { menu = false; importing = true })

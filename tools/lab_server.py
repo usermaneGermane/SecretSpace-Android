@@ -224,6 +224,13 @@ def pc_action(name, body):
         with_server(who, lambda s: account_sync.share_vault(
             who, s, vault_named(who, body["name"]), account_sync.lookup_contact(who, s, body["to"]), body["role"]))
         return {}
+    if name == "remove":               # {who, name, member}: removed on a PC, with a new key
+        device("pc-" + body["who"])
+        who = PCS[body["who"]]
+        vault_id = vault_named(who, body["name"])
+        with_server(who, lambda s: account_sync.change_key(
+            who, s, vault_id, who.vault_file(vault_id).load(), remove=[body["member"]]))
+        return {}
     if name == "members":              # {who, name}: as the server lists them
         device("pc-" + body["who"])
         who = PCS[body["who"]]
