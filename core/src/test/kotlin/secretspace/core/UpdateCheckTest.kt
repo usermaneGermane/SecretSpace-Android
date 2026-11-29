@@ -31,7 +31,26 @@ class UpdateCheckTest {
         val r = UpdateCheck.newest(answer)!!
         assertEquals("0.10.0", r.version)
         assertEquals(UpdateCheck.PAGE, r.page, "only a github.com page is opened")
+        assertNull(r.download, "no APK among its files: only the page")
         assertNull(UpdateCheck.newest("[]"))
         assertFailsWith<java.io.IOException> { UpdateCheck.newest("""{"message": "rate limited"}""") }
+    }
+
+    /** Owner 2026-11-29: the button downloads the APK, not the page (which showed the source code). */
+    @Test fun theApkOfTheNewestReleaseIsDownloaded() {
+        val own = UpdateCheck.DOWNLOADS + "v0.14.0/SecretSpace-Android-0.14.0.apk"
+        fun release(vararg urls: String) = """[{"tag_name": "v0.14.0", "draft": false, "prerelease": true,
+            "html_url": "https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v0.14.0",
+            "assets": [""" + urls.joinToString(",") { """{"browser_download_url": "$it"}""" } + "]}]"
+        assertEquals(own, UpdateCheck.newest(release(UpdateCheck.DOWNLOADS + "v0.14.0/x.apk.sha256", own))!!.download)
+        for (bad in listOf("https://evil.example/SecretSpace-Android-0.14.0.apk",
+                "https://github.com/someone/else/releases/download/v0.14.0/SecretSpace-Android-0.14.0.apk",
+                UpdateCheck.DOWNLOADS + "v0.14.0/x.apk.sha256",
+                UpdateCheck.DOWNLOADS + "../../../someone/else/x.apk",
+                UpdateCheck.DOWNLOADS + "v0.14.0/x.exe?.apk")) {
+            val r = UpdateCheck.newest(release(bad))!!
+            assertNull(r.download, bad)
+            assertEquals("https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v0.14.0", r.page)
+        }
     }
 }
