@@ -31,6 +31,7 @@ on your own network. The iPhone app is a separate project.
 | 14. All vaults in one list, and the vault picked for a new entry | done (0.11.0) |
 | 15. The finishing round: the 2FA code behind the master password, the shared mark, lint clean | done (0.12.0) |
 | 16. A removed member keeps no copy; Share in the vault menu too | done (0.13.0) |
+| 16a. Download goes straight to the APK, not to the release page | done (0.13.1) |
 | 17. 1.0.0: after a test on a real phone | next |
 
 ## Installing
@@ -136,7 +137,9 @@ screen uses a colour of its own.
   for Sync); **Change address or certificate** of the server (no sign-up
   code); **Save kit** again; **Updates**: Check for a new version, and a
   check when the app starts (off until you turn it on). The check is one
-  request to GitHub for this app's releases; nothing is downloaded.
+  request to GitHub for this app's releases. A newer version shows
+  **Download**, which opens its APK (only a file of this app's own GitHub
+  releases) in your browser; you open the downloaded file to install it.
 - **Sort** the list by date or name (above the list), remembered. Search
   finds an entry by its name, username or web address, as on the PC.
 - **All vaults** (the vault menu above the list): every vault's entries in

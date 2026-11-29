@@ -403,7 +403,7 @@ private fun AppearanceSettings() {
     }
 }
 
-/** Settings -> Updates (the PC's update check): asked of GitHub only when you want; nothing is downloaded. */
+/** Settings -> Updates (the PC's update check): asked of GitHub only when you want; the browser downloads the APK. */
 @Composable
 private fun UpdateSettings(state: AppState) {
     val context = LocalContext.current
@@ -412,11 +412,20 @@ private fun UpdateSettings(state: AppState) {
         state.newerRelease?.let { r ->
             Text("SecretSpace ${r.version} is available", style = Type.bodyBold, color = Look.c.text)
             Gap(Sp.xs)
-            MainButton("Open its page", { openLink(context, r.page) })
+            val apk = r.download
+            if (apk != null) {
+                MainButton("Download ${r.version}", { openLink(context, apk) })
+                Gap(Sp.xs)
+                Muted("Your browser downloads the APK. Open it from the notification or Downloads to install: it " +
+                    "updates SecretSpace and keeps your accounts. Android may ask you once to allow installs from " +
+                    "your browser.", style = Type.caption)
+                Gap(Sp.xs)
+                LinkButton("What is new in ${r.version}", { openLink(context, r.page) })
+            } else MainButton("Open its page", { openLink(context, r.page) })
             Gap(Sp.s)
         }
         Muted("One request to GitHub for this app's releases; it sends nothing about you or your vaults. A newer " +
-            "version opens its download page: installing it stays your choice.", style = Type.caption)
+            "version is downloaded by your browser: installing it stays your choice.", style = Type.caption)
         Gap(Sp.s)
         QuietButton("Check for a new version", { state.checkForUpdate() }, enabled = state.busy == null)
         Gap(Sp.s)
