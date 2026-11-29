@@ -26,4 +26,6 @@ tasks.test {
     environment("SECRETSPACE_LAB", System.getenv("SECRETSPACE_LAB") ?: "")
     environment("SECRETSPACE_LAB_REQUIRED", System.getenv("SECRETSPACE_LAB_REQUIRED") ?: "")
     if (!System.getenv("SECRETSPACE_LAB").isNullOrEmpty()) outputs.upToDateWhen { false }
+    // CompatibilityTest reads the README's Compatibility section: a change to it runs the tests again.
+    inputs.file(rootProject.file("README.md")).withPropertyName("readme")
 }

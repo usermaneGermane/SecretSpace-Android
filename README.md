@@ -209,6 +209,57 @@ account itself or by someone it has reason to trust, exactly as on the PC. An
 account still in the format of SecretSpace 3 is not converted on the phone:
 open it once on a PC first.
 
+<!-- compatibility:start (the same text in all five repositories; tests/test_compatibility.py checks it) -->
+## Compatibility
+
+The apps and the servers each have their own version numbers, and they do
+not line up: Windows 4.5 and Linux 2.4 are the same app. Versions in one row
+belong together, and each needs a server of the version shown **or newer**,
+for Windows or Linux alike.
+
+| Windows app | Linux app | Server | Worth knowing |
+|---|---|---|---|
+| 4.6 and newer | 2.5 and newer | 2.1.0 | keeps what a newer version added to your vaults, even if it does not know it |
+| 4.5 | 2.4 | 2.1.0 | the web address: update every device before you use it |
+| 4.4 | 2.3 | 2.1.0 | |
+| 4.3 | – | 2.1.0 | no Linux release |
+| 4.0 – 4.2 | 2.0 – 2.2 | 2.1.0 | the current account format |
+| 3.x | 1.x | 2.0.0 | the format before it; newer servers keep serving it |
+| 2.x | 0.x | any | one vault file per user; finished |
+
+The Android app has its own numbers too. It uses the same accounts as the
+Windows and Linux apps, side by side with them:
+
+| Android app | Server | Worth knowing |
+|---|---|---|
+| 0.13 and newer | 2.1.0 | a removed member's copy is deleted at the next Sync |
+| 0.1 – 0.12 | 2.1.0 | a removed member's copy stays, marked; from 0.3 an account can also live on the phone only |
+
+- **Update the server first**, then the apps.
+- **Android opens accounts in the current format only** (Windows 4.x /
+  Linux 2.x). An account still from 3.x / 1.x is refused until a PC
+  converts it. Like 4.7 / 2.6, it tells the server what it is, and it opens
+  a vault that needs a newer app **read-only**. It is a test version (0.x)
+  until 1.0.
+- **A removed member's copy is deleted** only by Windows 4.13, Linux 2.11 and
+  Android 0.13 or newer. An older device keeps its last copy.
+- **Every device of an account on 4.x / 2.x, or none.** Once one device has
+  converted an account to the current format, 3.x / 1.x devices cannot sync
+  it. A shared vault stays in the old format until every member's account
+  is converted.
+- **Before 4.6 / 2.5 an app drops entry fields it does not know** when it
+  saves, and that then syncs to your other devices. Devices on different
+  versions below that are fine as long as you do not use what only the newer
+  one has (the web address of 4.5 / 2.4).
+- **From 4.7 / 2.6 the versions are checked by themselves.** The app tells
+  the server what it is, and the server (2.3.0 for Windows, 2.4.0 for Linux)
+  can say that an app is too old. A vault can say which version it needs: an
+  older app that knows the check opens it **read-only** instead of damaging
+  it. Nothing asks for that yet. Older servers and apps work as before.
+- **HTTPS with one command** needs server 2.2.1, and apps 4.0.1 / 2.0.1 to
+  keep their sync state when the address changes.
+<!-- compatibility:end -->
+
 ## Building
 
 JDK 21, the Android SDK (platform 37.1) and Gradle (the wrapper fetches it):
