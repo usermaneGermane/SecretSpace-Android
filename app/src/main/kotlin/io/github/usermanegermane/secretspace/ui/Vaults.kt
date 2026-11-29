@@ -70,7 +70,9 @@ fun VaultsScreen(state: AppState) {
                             if (why.isEmpty()) state.screen = Screen.Members(v.id) else state.say(why)
                         })
                         if (!v.personal && owner && !warning) LinkButton("Rename", { ask = VaultAsk.Rename(v.id, v.name) })
-                        if (warning) LinkButton("Put back", {
+                        // Only an owner's copy is put back: someone else's vault still on the server would be
+                        // refused there, and a removed member keeps nothing (owner, 2026-11-29).
+                        if (warning && owner) LinkButton("Put back", {
                             state.change("Saving…") { o ->
                                 o.putVaultBack(v.id)
                                 state.say(if (o.account.server != null) "“${v.name}” goes on the server again at " +

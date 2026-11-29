@@ -32,6 +32,7 @@ on your own network. The iPhone app is a separate project.
 | 15. The finishing round: the 2FA code behind the master password, the shared mark, lint clean | done (0.12.0) |
 | 16. A removed member keeps no copy; Share in the vault menu too | done (0.13.0) |
 | 16a. Download goes straight to the APK, not to the release page | done (0.13.1) |
+| 16b. A removed vault put back by 0.12 no longer blocks Sync (it is deleted); Put back only for your own vaults | done (0.13.2) |
 | 17. 1.0.0: after a test on a real phone | next |
 
 ## Installing
@@ -101,7 +102,7 @@ screen uses a colour of its own.
   gives the vault a new key in the same step so they can open nothing
   written afterwards, and their devices delete their copy at their next sync
   (a vault shared with you that you are removed from goes from this phone the
-  same way; one you own is kept); **Change key**; **Check** a member whose fingerprint
+  same way; one you own is kept, and only that one can be put back); **Change key**; **Check** a member whose fingerprint
   this phone has not compared yet. The vault key reaches a member only
   wrapped to their own key, signed by yours.
 - **Activity** (menu → Activity, or Vaults → Activity), as the PC's Activity

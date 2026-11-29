@@ -287,7 +287,13 @@ object AccountSync {
                     server.createVault(vaultId, file.sealedName(), wrapped,
                         signKey(account, vaultId, file.generation, account.username, wrapped))
                 } catch (e: Conflict409) {
-                    throw SyncError("The server already has another vault with the id of “${file.name}”. Nothing was changed.")
+                    // The server still has this vault, but not for this account: it was removed from it and its
+                    // copy was put back (as SecretSpace before 0.13 allowed). A vault deleted on the server frees
+                    // its id, so this is no owner's lost vault. It goes, as a removed member's copy does (owner,
+                    // 2026-11-29: it blocked every Sync with "already has another vault").
+                    account.deleteVault(vaultId)
+                    changes.removed += file.name
+                    continue
                 }
                 account.markVault(vaultId, "on_server" to yes(true), "gone_from_server" to yes(false),
                     "key_signer" to JsonPrimitive(account.username))

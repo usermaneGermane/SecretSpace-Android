@@ -140,5 +140,32 @@ class SharingTest {
         assertEquals(listOf("Bob's shelf"), after.vaultList!!.gone)
         assertEquals(emptyList(), after.vaultList!!.removed)
         assertEquals(listOf("Shelf"), Entries.accountsOf(open.data.getValue(shelf)).map { it["site"] })
+        open.putVaultBack(shelf)
+        val back = sync(open)                       // its id is free again on the server
+        assertEquals(listOf("Bob's shelf"), back.vaultList!!.uploaded)
+        assertEquals(emptyList(), back.vaultList!!.removed)
+    }
+
+    /** Owner 2026-11-29: a removed member's copy, put back by 0.12, made every Sync fail; now it goes. */
+    @Test fun aRemovedMembersPutBackCopyGoesAtTheNextSync() {
+        if (System.getenv("SECRETSPACE_LAB_REQUIRED") == "1") assertNotNull(labFile, "the lab server did not start")
+        assumeTrue(labFile != null, "no lab server (tools/lab_server.py)")
+        val dave = lab["dave"]!!.jsonObject.mapValues { it.value.jsonPrimitive.content }
+        val store = AccountStore(Files.createTempDirectory("dave-put-back").toFile(), PasswordSecretStore())
+        val signed = AccountSync.signIn(store, lab["url"]!!.jsonPrimitive.content, lab["ca_file"]!!.jsonPrimitive.content,
+            "dave", dave.getValue("password"), dave.getValue("secret_key_text"))
+        val open = OpenAccount(signed.account).also { it.load() }
+        pc("make_vault", mapOf("who" to "bob", "name" to "Bob's crate", "site" to "Crate", "password" to "cr4te"))
+        pc("share", mapOf("who" to "bob", "name" to "Bob's crate", "to" to "dave", "role" to AccountStore.ROLE_EDITOR))
+        assertTrue("Bob's crate" in sync(open).vaultList!!.added)
+        val crate = open.vaults().single { it.name == "Bob's crate" }.id
+        pc("remove", mapOf("who" to "bob", "name" to "Bob's crate", "member" to "dave"))
+        open.putVaultBack(crate)                    // what 0.12's Put back did to the kept copy
+        val report = sync(open)
+        assertEquals(listOf("Bob's crate"), report.vaultList!!.removed)
+        assertEquals(emptyList(), report.vaultList!!.uploaded)
+        assertFalse(crate in open.account.vaultIds())
+        assertFalse(crate in open.data)
+        assertEquals(emptyList(), sync(open).vaultList!!.removed)
     }
 }
