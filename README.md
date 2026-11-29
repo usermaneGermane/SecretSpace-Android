@@ -256,6 +256,9 @@ Windows and Linux apps, side by side with them:
   can say that an app is too old. A vault can say which version it needs: an
   older app that knows the check opens it **read-only** instead of damaging
   it. Nothing asks for that yet. Older servers and apps work as before.
+- **The Server admin window** needs Windows 4.14 / Linux 2.12 and server
+  2.5.0 (Linux) / 2.4.0 (Windows). Older servers keep working with every
+  app; the window then says the server is too old.
 - **HTTPS with one command** needs server 2.2.1, and apps 4.0.1 / 2.0.1 to
   keep their sync state when the address changes.
 <!-- compatibility:end -->
