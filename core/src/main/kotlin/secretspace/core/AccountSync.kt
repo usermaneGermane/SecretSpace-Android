@@ -440,6 +440,41 @@ object AccountSync {
 
     fun setSyncOnUnlock(account: Account, on: Boolean) = account.setInfo("sync_on_unlock", JsonPrimitive(on))
 
+    /**
+     * Right after every unlock, whatever "Sync when I unlock" says (owner,
+     * 2026-11-30; the PC's check_membership): is this account still a member
+     * of each shared vault? A vault of someone else's (this account is an
+     * editor or reader) that the server no longer lists for it -- it was
+     * removed, or the owner deleted the vault -- is deleted here, as the next
+     * sync would. Nothing else is changed and nothing is sent: entries, names
+     * and keys wait for a sync.
+     *
+     * Returns the names of the vaults deleted. A server that cannot be
+     * reached throws (the caller says nothing: the vaults stay as they were
+     * until the server answers).
+     */
+    fun checkMembership(account: Account): List<String> {
+        val server = loggedIn(account)
+        val listed: Set<String>
+        try {
+            if (!server.hasVaults() || !server.hasSignedKeys()) return emptyList()
+            listed = (server.me()["vaults"] as? JsonArray).orEmpty()
+                .mapNotNull { (it as? JsonObject)?.text("id") }.toSet()
+        } finally {
+            server.logout()
+        }
+        val removed = mutableListOf<String>()
+        for (vaultId in account.vaultIds()) {
+            if (vaultId == account.personalId || vaultId in listed) continue
+            // made here, or an owner's: the sync decides
+            if (!account.vaultRecord(vaultId).flag("on_server") || account.vaultRole(vaultId) == AccountStore.ROLE_OWNER) continue
+            val name = account.vaultFile(vaultId).name
+            account.deleteVault(vaultId)
+            removed += name
+        }
+        return removed
+    }
+
     // ------------------------------------------------------------------ sharing (the PC's phase 4)
     /** Why a vault cannot be shared right now, or "" when it can (sharing_ui.can_share). */
     fun whyNotShare(account: Account, vaultId: String): String {

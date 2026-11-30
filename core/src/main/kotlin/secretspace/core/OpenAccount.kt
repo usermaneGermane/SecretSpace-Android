@@ -171,6 +171,16 @@ class OpenAccount(val account: Account) {
         data.remove(vaultId)
     }
 
+    /**
+     * Right after the unlock (AccountSync.checkMembership): the vaults this
+     * account was removed from go now, not at the next Sync. Their names.
+     */
+    fun checkMembership(): List<String> {
+        val removed = AccountSync.checkMembership(account)
+        if (removed.isNotEmpty()) data.keys.retainAll(account.vaultIds().toSet())
+        return removed
+    }
+
     /** A vault deleted elsewhere and kept here goes back on the server at the next Sync. */
     fun putVaultBack(vaultId: String) = AccountSync.putVaultBack(account, vaultId)
 

@@ -367,6 +367,37 @@ class AppState(private val context: Context) {
             } catch (e: Exception) {
                 say("Sync did not run: ${e.message}")
             }
+        } else if (account.account.server != null) {
+            // Always, setting or not (owner, 2026-11-30): a vault this account was removed from goes now.
+            checkMembership(account)
+        }
+    }
+
+    /** True while the membership check after an unlock runs: no Sync press runs alongside. */
+    private var checking = false
+
+    /**
+     * Right after every unlock (OpenAccount.checkMembership), quietly: a
+     * vault this account was removed from goes from this phone at once, not
+     * at the next Sync. Only a removal is said; a server that cannot be
+     * reached leaves everything as it was, and says nothing.
+     */
+    private fun checkMembership(account: OpenAccount) {
+        if (checking) return
+        checking = true
+        scope.launch {
+            try {
+                val removed = withContext(Dispatchers.IO) { account.checkMembership() }
+                if (open !== account || removed.isEmpty()) return@launch      // locked meanwhile: nothing to show
+                // the vault on screen may be one that was just removed
+                if (vaultId != ALL && vaultId !in account.account.vaultIds()) vaultId = account.account.personalId
+                say("No longer shared with you, so removed from this device: " + removed.joinToString(", "))
+                changed()
+            } catch (e: Exception) {
+                // unreachable, or the login refused: the vaults stay until the server answers
+            } finally {
+                checking = false
+            }
         }
     }
 
@@ -408,6 +439,7 @@ class AppState(private val context: Context) {
     fun sync() {
         val account = open ?: return
         if (account.account.server == null) return say("This account is not on a server.")
+        if (checking) return say("A sync is already running")
         run("Syncing…") { say(syncNow(account)) }
     }
 

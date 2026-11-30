@@ -213,6 +213,12 @@ def pc_action(name, body):
         add(who, made, body["site"], body["password"])
         sync_all(who)
         return {}
+    if name == "add":                  # {who, name, site, password}: a new entry in a vault on a PC, synced
+        device("pc-" + body["who"])
+        who = PCS[body["who"]]
+        add(who, vault_named(who, body["name"]), body["site"], body["password"])
+        sync_all(who)
+        return {}
     if name == "delete_vault":         # {who, name}: deleted (or left) on a PC
         device("pc-" + body["who"])
         who = PCS[body["who"]]
@@ -376,6 +382,14 @@ def main():
     sync_all(dave)
     PCS["dave"] = dave
 
+    # hank: the membership check after an unlock (MembershipAtUnlockTest) --
+    # bob shares vaults with him, then removes him or deletes them.
+    device("pc-hank")
+    made_hank = accounts.prepare_account("hank", "hank's pass")
+    hank = made_hank.save()
+    assert account_sync.connect(hank, url, cert, TOKEN) == "created"
+    sync_all(hank)
+
     # gus: password change, recovery and a new phrase (RecoveryTest)
     device("pc-gus")
     made_gus = accounts.prepare_account("gus", "gus's pass")
@@ -400,6 +414,7 @@ def main():
            "gus": {"username": "gus", "password": "gus's pass", "secret_key_text": made_gus.secret_key_text,
                    "phrase": made_gus.recovery_phrase},
            "dave": {"username": "dave", "password": "dave's pass", "secret_key_text": made_dave.secret_key_text},
+           "hank": {"username": "hank", "password": "hank's pass", "secret_key_text": made_hank.secret_key_text},
            "carol": {"username": "carol", "password": CAROL_PW, "secret_key_text": made_carol.secret_key_text},
            "sign_up_code": TOKEN, "control": start_control()}
     lab_file = os.path.join(LAB, "lab.json")
