@@ -19,6 +19,8 @@ import java.net.URI
  *
  * Unlike the PC it reads the list of releases, not "latest": the Android
  * app's versions before 1.0 are pre-releases, which "latest" leaves out.
+ * GitHub's "prerelease" flag is not read: the highest version number wins,
+ * so a 0.x phone is offered 1.0.0 and a 1.0.0 phone no older 0.x.
  */
 object UpdateCheck {
     const val REPO = "usermaneGermane/SecretSpace-Android"

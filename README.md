@@ -1,9 +1,10 @@
 # SecretSpace for Android
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Early version (0.13): make an account
-on the phone only or on your server, or sign in to one there; unlock with your
-fingerprint, and fill in logins in other apps.**
+a password manager with its own sync server. **Version 1.0: everything the PC app
+does with your vaults. Make an account on the phone only or on your server, or
+sign in to one there; unlock with your fingerprint, and fill in logins in other
+apps.**
 
 It opens the same accounts and vaults as the apps for
 [Windows](https://github.com/usermaneGermane/SecretSpace-Client-Windows) and
@@ -34,7 +35,7 @@ on your own network. The iPhone app is a separate project.
 | 16a. Download goes straight to the APK, not to the release page | done (0.13.1) |
 | 16b. A removed vault put back by 0.12 no longer blocks Sync (it is deleted); Put back only for your own vaults | done (0.13.2) |
 | 16c. Removed from a shared vault? It goes right after unlock, every time, not at the next Sync | done (0.13.3) |
-| 17. 1.0.0: after a test on a real phone | next |
+| 17. 1.0.0: the first stable release, after the owner's test on a real phone (30 Nov 2026) | done (1.0.0) |
 
 ## Installing
 
@@ -238,17 +239,19 @@ Windows and Linux apps, side by side with them:
 
 | Android app | Server | Worth knowing |
 |---|---|---|
-| 0.13 and newer | 2.1.0 | a removed member's copy is deleted at the next Sync |
+| 0.13 and newer | 2.1.0 | a removed member's copy is deleted right after unlock (from 0.13.3; before, at the next Sync) |
 | 0.1 – 0.12 | 2.1.0 | a removed member's copy stays, marked; from 0.3 an account can also live on the phone only |
 
 - **Update the server first**, then the apps.
 - **Android opens accounts in the current format only** (Windows 4.x /
   Linux 2.x). An account still from 3.x / 1.x is refused until a PC
   converts it. Like 4.7 / 2.6, it tells the server what it is, and it opens
-  a vault that needs a newer app **read-only**. It is a test version (0.x)
-  until 1.0.
+  a vault that needs a newer app **read-only**. 1.0 is its first stable
+  version.
 - **A removed member's copy is deleted** only by Windows 4.13, Linux 2.11 and
-  Android 0.13 or newer. An older device keeps its last copy.
+  Android 0.13 or newer. An older device keeps its last copy. From Windows
+  4.14.1, Linux 2.12.1 and Android 0.13.3 it goes right after unlock, every
+  time; before that, at the next Sync.
 - **Every device of an account on 4.x / 2.x, or none.** Once one device has
   converted an account to the current format, 3.x / 1.x devices cannot sync
   it. A shared vault stays in the old format until every member's account

@@ -36,6 +36,22 @@ class UpdateCheckTest {
         assertFailsWith<java.io.IOException> { UpdateCheck.newest("""{"message": "rate limited"}""") }
     }
 
+    /** 1.0.0 is a normal release ("Latest"); every 0.x before it was a pre-release. */
+    @Test fun theFirstStableReleaseFollowsThePreReleases() {
+        assertTrue(UpdateCheck.isNewer("v1.0.0", "0.13.3"), "1 is more than 0.13, by number")
+        assertFalse(UpdateCheck.isNewer("v0.13.3", "1.0.0"))
+        assertFalse(UpdateCheck.isNewer("v0.99.99", "1.0.0"))
+        val answer = """[
+            {"tag_name": "v1.0.0", "draft": false, "prerelease": false, "html_url": "https://github.com/x/y/releases/tag/v1.0.0"},
+            {"tag_name": "v0.13.3", "draft": false, "prerelease": true, "html_url": "https://github.com/x/y/releases/tag/v0.13.3"},
+            {"tag_name": "v0.13.2", "draft": false, "prerelease": true, "html_url": "https://github.com/x/y/releases/tag/v0.13.2"}
+        ]"""
+        val r = UpdateCheck.newest(answer)!!
+        assertEquals("1.0.0", r.version, "the normal release counts like the pre-releases")
+        assertTrue(UpdateCheck.isNewer(r.version, "0.13.3"), "a 0.13.3 phone is offered 1.0.0")
+        assertFalse(UpdateCheck.isNewer(r.version, "1.0.0"), "a 1.0.0 phone is offered nothing")
+    }
+
     /** Owner 2026-11-29: the button downloads the APK, not the page (which showed the source code). */
     @Test fun theApkOfTheNewestReleaseIsDownloaded() {
         val own = UpdateCheck.DOWNLOADS + "v0.14.0/SecretSpace-Android-0.14.0.apk"
