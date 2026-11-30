@@ -33,6 +33,7 @@ on your own network. The iPhone app is a separate project.
 | 16. A removed member keeps no copy; Share in the vault menu too | done (0.13.0) |
 | 16a. Download goes straight to the APK, not to the release page | done (0.13.1) |
 | 16b. A removed vault put back by 0.12 no longer blocks Sync (it is deleted); Put back only for your own vaults | done (0.13.2) |
+| 16c. Removed from a shared vault? It goes right after unlock, every time, not at the next Sync | done (0.13.3) |
 | 17. 1.0.0: after a test on a real phone | next |
 
 ## Installing
@@ -101,8 +102,12 @@ screen uses a colour of its own.
   slipping in its own key); change someone's role; **Remove** someone, which
   gives the vault a new key in the same step so they can open nothing
   written afterwards, and their devices delete their copy at their next sync
-  (a vault shared with you that you are removed from goes from this phone the
-  same way; one you own is kept, and only that one can be put back); **Change key**; **Check** a member whose fingerprint
+  (a vault shared with you that you are removed from goes from this phone
+  right after the next unlock — the app asks the server every time, it is
+  not a setting — and says *No longer shared with you, so removed from this
+  device*; nothing else is synced by that check, and if the server cannot be
+  reached nothing changes and nothing is said. One you own is kept, and only
+  that one can be put back); **Change key**; **Check** a member whose fingerprint
   this phone has not compared yet. The vault key reaches a member only
   wrapped to their own key, signed by yours.
 - **Activity** (menu → Activity, or Vaults → Activity), as the PC's Activity
@@ -134,8 +139,9 @@ screen uses a colour of its own.
   `github.com/login` gets `https://`), and **Open** shows it in the browser.
 - **Settings**, as on the PC: **Appearance** (as the phone is set, light or
   dark); **Lock** (as soon as you leave the app, or after 1 to 60 minutes
-  away); **Sync when I unlock** (off until you turn it on; questions wait
-  for Sync); **Change address or certificate** of the server (no sign-up
+  away); **Sync when I unlock** (a full sync, off until you turn it on;
+  questions wait for Sync. Whether you are still in each shared vault is
+  checked at every unlock either way); **Change address or certificate** of the server (no sign-up
   code); **Save kit** again; **Updates**: Check for a new version, and a
   check when the app starts (off until you turn it on). The check is one
   request to GitHub for this app's releases. A newer version shows
