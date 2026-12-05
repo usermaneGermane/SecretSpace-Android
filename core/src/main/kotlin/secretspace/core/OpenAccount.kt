@@ -213,6 +213,24 @@ class OpenAccount(val account: Account) {
         }
     }
 
+    /** The members, and whether to offer "Upgrade to post-quantum" (decision D2), in one session (sharing_ui._listing). */
+    fun membersAndUpgrade(vaultId: String): Pair<List<AccountSync.Member>, Boolean> = AccountSync.sharing(account) {
+        AccountSync.listMembers(account, it, vaultId) to AccountSync.pqUpgradeOffered(account, it, vaultId)
+    }
+
+    // ------------------------------------------------------------------ post-quantum protection (DESIGN-PQC.md, D1)
+    /** Settings -> Post-quantum protection: "off", "stored" (no server) or "published"; a server without pq1 throws. */
+    fun setPqProtection(on: Boolean): String = AccountSync.setPqProtection(account, on)
+
+    /** The line under Settings -> Post-quantum protection (the PC's dialogs.pq_hint). */
+    fun pqHint(): String = when {
+        !account.pqEnabled -> "Off. Turn it on once every device of this account is updated: an older SecretSpace " +
+            "cannot open vault keys protected this way."
+        account.server == null -> "On. Your keys are published when this account goes on a server."
+        account.pqPublished -> "On. New vault keys are protected against quantum computers."
+        else -> "On. Your keys are published at the next sync."
+    }
+
     // ------------------------------------------------------------------ import and export (the PC's dialogs)
     class ImportPlan(val rows: List<Importers.Row>, val duplicates: Int, val dropped: List<String>) {
         val carried get() = Importers.importedFields(rows)

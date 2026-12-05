@@ -10,13 +10,23 @@ import org.bouncycastle.crypto.agreement.X25519Agreement
 import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.generators.Argon2BytesGenerator
 import org.bouncycastle.crypto.generators.HKDFBytesGenerator
+import org.bouncycastle.crypto.kems.MLKEMExtractor
+import org.bouncycastle.crypto.kems.MLKEMGenerator
 import org.bouncycastle.crypto.params.Argon2Parameters
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
 import org.bouncycastle.crypto.params.HKDFParameters
+import org.bouncycastle.crypto.params.MLDSAParameters
+import org.bouncycastle.crypto.params.MLDSAPrivateKeyParameters
+import org.bouncycastle.crypto.params.MLDSAPublicKeyParameters
+import org.bouncycastle.crypto.params.MLKEMParameters
+import org.bouncycastle.crypto.params.MLKEMPrivateKeyParameters
+import org.bouncycastle.crypto.params.MLKEMPublicKeyParameters
+import org.bouncycastle.crypto.params.ParametersWithRandom
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import org.bouncycastle.crypto.signers.Ed25519Signer
+import org.bouncycastle.crypto.signers.MLDSASigner
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 import java.nio.ByteBuffer
@@ -349,15 +359,24 @@ object AccountCrypto {
             gcmSeal(key, nonce, vaultKey, wrapContext(vaultId, member, fmt)))
     }
 
+    /** Which format a wrapped key is in (by its first byte). A hybrid wrap (version 3) is only ever the current one. */
     fun wrapFormat(wrapped: String): Format {
         val raw = unb64(wrapped, "shared vault key")
+        if (raw.isNotEmpty() && raw[0].toInt() == WRAP_VERSION_PQ) return NOW
         return listOf(NOW, OLD).firstOrNull { raw.isNotEmpty() && raw[0].toInt() == it.wrapVersion } ?: OLD
+    }
+
+    /** "pq" for a hybrid (X25519 + ML-KEM-768) wrap, else "classic". */
+    fun wrapKind(wrapped: String): String {
+        val raw = try { unb64(wrapped, "shared vault key") } catch (e: CryptoError) { return "classic" }
+        return if (raw.isNotEmpty() && raw[0].toInt() == WRAP_VERSION_PQ) "pq" else "classic"
     }
 
     fun unwrapKey(keyset: Map<String, String>, wrapped: String, vaultId: ByteArray, member: String): ByteArray {
         val raw = unb64(wrapped, "shared vault key")
+        if (raw.isNotEmpty() && raw[0].toInt() == WRAP_VERSION_PQ) return unwrapKeyPq(keyset, raw, vaultId, member)
         val fmt = listOf(NOW, OLD).firstOrNull { raw.isNotEmpty() && raw[0].toInt() == it.wrapVersion }
-        if (raw.size != 1 + 32 + NONCE_LEN + KEY_LEN + TAG_LEN || fmt == null) {
+        if (raw.size != WRAPPED_CLASSIC_LEN || fmt == null) {
             throw CryptoError("A shared vault key is damaged or from a newer SecretSpace.")
         }
         val ephPub = raw.copyOfRange(1, 33)
@@ -366,6 +385,151 @@ object AccountCrypto {
         val private = unb64(keyset["x25519_private"], "account key")
         val key = hkdf(x25519(private, ephPub), ephPub + publicKeyOf(keyset), fmt.label("wrap key"))
         return gcmOpen(key, nonce, ct, wrapContext(vaultId, member, fmt))
+            ?: throw CryptoError("This shared vault key was not made for this account and vault.")
+    }
+
+    // ---------------------------------------------------------------- post-quantum (DESIGN-PQC.md)
+    // The account's ML-KEM-768 / ML-DSA-65 keys and the hybrid wrap (version 3).
+    /** Wrap version of a hybrid X25519 + ML-KEM-768 wrap (current format only). */
+    const val WRAP_VERSION_PQ = 3
+    const val WRAPPED_CLASSIC_LEN = 1 + 32 + NONCE_LEN + KEY_LEN + 16            // 93
+    const val MLKEM_PUBLIC_LEN = 1184
+    const val MLKEM_CT_LEN = 1088
+    const val MLDSA_PUBLIC_LEN = 1952
+    const val MLDSA_SIG_LEN = 3309
+    const val ED25519_SIG_LEN = 64
+    const val WRAPPED_PQ_LEN = 1 + 32 + MLKEM_CT_LEN + NONCE_LEN + KEY_LEN + 16   // 1181
+
+    /**
+     * (ML-KEM-768 seed d||z, 64 bytes; ML-DSA-65 seed xi, 32 bytes), derived
+     * from the keyset's personal vault key -- so every device of the account
+     * has the same post-quantum keys without the keyset changing (DESIGN-PQC.md §3).
+     */
+    fun pqSeeds(keyset: Map<String, String>): Pair<ByteArray, ByteArray> {
+        val pvk = unb64(keyset["personal_vault_key"], "vault key")
+        val salt = NOW.label("pq seed")
+        return hkdf(pvk, salt, NOW.label("ml-kem-768"), 64) to hkdf(pvk, salt, NOW.label("ml-dsa-65"), 32)
+    }
+
+    private fun mlkemPrivate(keyset: Map<String, String>) =
+        MLKEMPrivateKeyParameters(MLKEMParameters.ml_kem_768, pqSeeds(keyset).first)
+
+    private fun mldsaPrivate(keyset: Map<String, String>) =
+        MLDSAPrivateKeyParameters(MLDSAParameters.ml_dsa_65, pqSeeds(keyset).second)
+
+    /** The account's ML-KEM-768 public key (1184 bytes). */
+    fun mlkemPublicOf(keyset: Map<String, String>): ByteArray = mlkemPrivate(keyset).publicKeyParameters.encoded
+
+    /** The account's ML-DSA-65 public key (1952 bytes). */
+    fun mldsaPublicOf(keyset: Map<String, String>): ByteArray = mldsaPrivate(keyset).publicKeyParameters.encoded
+
+    /** What both signatures on an account's PQ keys cover. */
+    fun pqKeysMessage(username: String, mlkemPublic: ByteArray, mldsaPublic: ByteArray): ByteArray =
+        NOW.label("pq keys|") + nfkc(username) + mlkemPublic + mldsaPublic
+
+    /** ML-DSA-65 (pure, empty context, hedged with fresh randomness, as the PC's ``cryptography`` signs). */
+    fun mldsaSign(keyset: Map<String, String>, message: ByteArray): ByteArray = MLDSASigner().run {
+        init(true, ParametersWithRandom(mldsaPrivate(keyset), random))
+        update(message, 0, message.size)
+        generateSignature()
+    }
+
+    /** Never throws. */
+    fun mldsaVerify(publicKey: ByteArray, message: ByteArray, signature: ByteArray): Boolean = try {
+        publicKey.size == MLDSA_PUBLIC_LEN && signature.size == MLDSA_SIG_LEN && MLDSASigner().run {
+            init(false, MLDSAPublicKeyParameters(MLDSAParameters.ml_dsa_65, publicKey))
+            update(message, 0, message.size)
+            verifySignature(signature)
+        }
+    } catch (e: Exception) {
+        false
+    }
+
+    /**
+     * The body of PUT /v2/me/pq-keys: both public keys, vouched for by the
+     * account's Ed25519 signing key (``pq_sig``) and by the new ML-DSA key
+     * itself (``pq_sig_mldsa``, proof of possession).
+     */
+    fun signPqKeys(keyset: Map<String, String>, username: String): Map<String, String> {
+        val mlkemPub = mlkemPublicOf(keyset)
+        val mldsaPub = mldsaPublicOf(keyset)
+        val message = pqKeysMessage(username, mlkemPub, mldsaPub)
+        return linkedMapOf("mlkem_public" to b64(mlkemPub), "mldsa_public" to b64(mldsaPub),
+            "pq_sig" to sign(keyset, message), "pq_sig_mldsa" to b64(mldsaSign(keyset, message)))
+    }
+
+    /**
+     * (ML-KEM public, ML-DSA public) from another account's published fields,
+     * or CryptoError. Both signatures must hold: Ed25519 by ``signingKey``
+     * (the account's key this device already has) and ML-DSA-65 by the
+     * published ML-DSA key.
+     */
+    fun verifyPqKeys(signingKey: ByteArray, username: String, fields: Map<String, String?>): Pair<ByteArray, ByteArray> {
+        val decoded = try {
+            listOf("mlkem_public", "mldsa_public", "pq_sig", "pq_sig_mldsa")
+                .map { Base64.getDecoder().decode(fields[it] ?: "") }
+        } catch (e: IllegalArgumentException) {
+            throw CryptoError("The post-quantum keys are damaged.")
+        }
+        val (mlkemPub, mldsaPub, sig, sigMldsa) = decoded
+        if (mlkemPub.size != MLKEM_PUBLIC_LEN || mldsaPub.size != MLDSA_PUBLIC_LEN ||
+            sig.size != ED25519_SIG_LEN || sigMldsa.size != MLDSA_SIG_LEN
+        ) throw CryptoError("The post-quantum keys have the wrong length.")
+        val message = pqKeysMessage(username, mlkemPub, mldsaPub)
+        if (!verify(signingKey, message, b64(sig))) {
+            throw CryptoError("The post-quantum keys are not signed by the account's signing key.")
+        }
+        if (!mldsaVerify(mldsaPub, message, sigMldsa)) {
+            throw CryptoError("The post-quantum keys' ML-DSA signature does not hold.")
+        }
+        return mlkemPub to mldsaPub
+    }
+
+    private fun pqWrapKey(ssK: ByteArray, ssX: ByteArray, ephPub: ByteArray, ct: ByteArray,
+                          xPub: ByteArray, mlkemPub: ByteArray): ByteArray =
+        hkdf(ssK + ssX, ephPub + ct + xPub + sha256(mlkemPub), NOW.label("wrap key pq"))
+
+    /**
+     * ``vaultKey`` sealed with a hybrid X25519 + ML-KEM-768 wrap (version 3,
+     * 1181 bytes): it stays secret while either algorithm stands. Only in the
+     * current format; the wrap context (vault id + member) is the classic one.
+     */
+    fun wrapKeyPq(recipientXPub: ByteArray, recipientMlkemPub: ByteArray, vaultKey: ByteArray,
+                  vaultId: ByteArray, member: String, fmt: Format = NOW): String {
+        require(fmt === NOW) { "A post-quantum wrap is only written in the current format." }
+        if (recipientMlkemPub.size != MLKEM_PUBLIC_LEN || recipientXPub.size != 32) {
+            throw CryptoError("The member's keys have the wrong length.")
+        }
+        val ephemeral = randomBytes(32)
+        val ephPub = X25519PrivateKeyParameters(ephemeral, 0).generatePublicKey().encoded
+        val (ssX, encapsulated) = try {
+            x25519(ephemeral, recipientXPub) to MLKEMGenerator(random)
+                .generateEncapsulated(MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_768, recipientMlkemPub))
+        } catch (e: RuntimeException) {
+            throw CryptoError("The member's keys cannot be used.")
+        }
+        val ssK = encapsulated.secret
+        val ct = encapsulated.encapsulation
+        val key = pqWrapKey(ssK, ssX, ephPub, ct, recipientXPub, recipientMlkemPub)
+        val nonce = randomBytes(NONCE_LEN)
+        return b64(byteArrayOf(WRAP_VERSION_PQ.toByte()) + ephPub + ct + nonce +
+            gcmSeal(key, nonce, vaultKey, wrapContext(vaultId, member, NOW)))
+    }
+
+    private fun unwrapKeyPq(keyset: Map<String, String>, raw: ByteArray, vaultId: ByteArray, member: String): ByteArray {
+        if (raw.size != WRAPPED_PQ_LEN) throw CryptoError("A shared vault key is damaged or from a newer SecretSpace.")
+        val ephPub = raw.copyOfRange(1, 33)
+        val ct = raw.copyOfRange(33, 33 + MLKEM_CT_LEN)
+        val nonce = raw.copyOfRange(33 + MLKEM_CT_LEN, 33 + MLKEM_CT_LEN + NONCE_LEN)
+        val sealed = raw.copyOfRange(33 + MLKEM_CT_LEN + NONCE_LEN, raw.size)
+        val kem = mlkemPrivate(keyset)
+        val (ssX, ssK) = try {
+            x25519(unb64(keyset["x25519_private"], "account key"), ephPub) to MLKEMExtractor(kem).extractSecret(ct)
+        } catch (e: RuntimeException) {
+            throw CryptoError("A shared vault key is damaged.")
+        }
+        val key = pqWrapKey(ssK, ssX, ephPub, ct, publicKeyOf(keyset), kem.publicKeyParameters.encoded)
+        return gcmOpen(key, nonce, sealed, wrapContext(vaultId, member, NOW))
             ?: throw CryptoError("This shared vault key was not made for this account and vault.")
     }
 

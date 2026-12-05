@@ -38,8 +38,10 @@ class NeedsNewerApp(message: String) : SyncError(message)
 /**
  * The server's API v2 (the PC's account_sync.AccountServer on
  * sync_client's transport). ``token`` is the session once [login] ran.
+ * Open, so a test can stand in for an older server (one without "pq1", or
+ * one that answers /members without "wrap"), as the PC's tests monkeypatch.
  */
-class AccountServer(url: String, private val caFile: String = "", private val timeoutMs: Int = 20_000) {
+open class AccountServer(url: String, private val caFile: String = "", private val timeoutMs: Int = 20_000) {
     companion object {
         const val API_VERSION = 2
         const val FEATURE_VAULTS = "vaults"
@@ -47,6 +49,13 @@ class AccountServer(url: String, private val caFile: String = "", private val ti
         const val FEATURE_RECOVERY = "recovery"
         const val FEATURE_SIGNED_KEYS = "signed-keys"
         const val FEATURE_FORMAT_2 = "format-2"
+        /**
+         * A server that keeps accounts' post-quantum keys and hybrid wrapped keys
+         * (DESIGN-PQC.md step 1: SecretSpace Server 2.6.0 Linux / 2.5.0 Windows).
+         */
+        const val FEATURE_PQ = "pq1"
+        const val PQ_TOO_OLD = "This server cannot keep post-quantum keys yet: it needs SecretSpace Server 2.6.0 " +
+            "(Linux) / 2.5.0 (Windows) or newer. Post-quantum protection stays off."
         const val MIN_SERVER = "2.1.0"
         const val CLIENT_HEADER = "X-SecretSpace-Client"
 
@@ -142,7 +151,7 @@ class AccountServer(url: String, private val caFile: String = "", private val ti
     }
 
     // -- calls -----------------------------------------------------------------
-    fun health(): JsonObject = request("GET", "/health")
+    open fun health(): JsonObject = request("GET", "/health")
 
     fun checkApi() {
         val health = health()
@@ -172,6 +181,7 @@ class AccountServer(url: String, private val caFile: String = "", private val ti
     fun hasSharing() = has(FEATURE_SHARING)
     fun hasRecovery() = has(FEATURE_RECOVERY)
     fun hasSignedKeys() = has(FEATURE_SIGNED_KEYS)
+    fun hasPq() = has(FEATURE_PQ)
 
     private fun obj(vararg pairs: Pair<String, String>) =
         JsonObject(pairs.associate { it.first to JsonPrimitive(it.second) })
@@ -193,7 +203,7 @@ class AccountServer(url: String, private val caFile: String = "", private val ti
         token = ""
     }
 
-    fun me() = request("GET", "/v2/me")
+    open fun me() = request("GET", "/v2/me")
 
     fun putKeyset(loginKey: ByteArray, sealedKeyset: String) {
         request("PUT", "/v2/me/keyset", obj("login_key" to ac.b64(loginKey), "keyset" to sealedKeyset))
@@ -201,6 +211,15 @@ class AccountServer(url: String, private val caFile: String = "", private val ti
 
     fun putSigningKey(signingKey: String) {
         request("PUT", "/v2/me/signing-key", obj("signing_key" to signingKey))
+    }
+
+    /**
+     * The account's post-quantum public keys and their two signatures
+     * (AccountCrypto.signPqKeys). Set once; the server refuses a replacement (409).
+     */
+    open fun putPqKeys(fields: Map<String, String>) {
+        request("PUT", "/v2/me/pq-keys", JsonObject(listOf("mlkem_public", "mldsa_public", "pq_sig", "pq_sig_mldsa")
+            .associateWith { JsonPrimitive(fields.getValue(it)) }))
     }
 
     fun putRecoveryProof(proof: ByteArray) {
@@ -217,9 +236,9 @@ class AccountServer(url: String, private val caFile: String = "", private val ti
         request("PUT", "/v2/me/recovery", obj("recovery" to sealedRecovery))
     }
 
-    fun publicKeys(username: String) = request("GET", "/v2/accounts/" + quote(username) + "/public-key")
+    open fun publicKeys(username: String) = request("GET", "/v2/accounts/" + quote(username) + "/public-key")
 
-    fun members(vaultId: String) = request("GET", "/v2/vaults/$vaultId/members")
+    open fun members(vaultId: String) = request("GET", "/v2/vaults/$vaultId/members")
 
     fun putKeySig(vaultId: String, keySig: String) {
         request("PUT", "/v2/vaults/$vaultId/key-sig", obj("key_sig" to keySig))
