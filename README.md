@@ -1,10 +1,10 @@
 # SecretSpace for Android
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 1.0: everything the PC app
+a password manager with its own sync server. **Version 1.1: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps.**
+apps. New in 1.1: [post-quantum protection](#new-in-11-post-quantum-protection).**
 
 It opens the same accounts and vaults as the apps for
 [Windows](https://github.com/usermaneGermane/SecretSpace-Client-Windows) and
@@ -36,6 +36,51 @@ on your own network. The iPhone app is a separate project.
 | 16b. A removed vault put back by 0.12 no longer blocks Sync (it is deleted); Put back only for your own vaults | done (0.13.2) |
 | 16c. Removed from a shared vault? It goes right after unlock, every time, not at the next Sync | done (0.13.3) |
 | 17. 1.0.0: the first stable release, after the owner's test on a real phone (30 Nov 2026) | done (1.0.0) |
+| 18. Post-quantum protection, step 1: the switch, hybrid vault keys, the Members marks, Upgrade to post-quantum | done (1.1.0) |
+
+## New in 1.1: post-quantum protection
+
+The same as SecretSpace 4.15 on the PC, and it works together with it.
+
+A vault's key travels to its members wrapped to each member's public key.
+Until now that wrap used X25519 only, which a future quantum computer could
+break: someone who copies the server's store today could open those vault
+keys later. **Post-quantum protection** adds a second, quantum-safe layer.
+
+- **The switch.** *Settings → Post-quantum → **Post-quantum protection***,
+  **off** by default. Turn it on once every device of the account runs a
+  version that has it (this one, Windows 4.15 or newer): an older SecretSpace
+  cannot open a key wrapped the new way. Turning it on publishes the
+  account's post-quantum public keys to the server, once (they cannot be
+  replaced, like the signing key). It needs SecretSpace Server 2.6.0 (Linux)
+  / 2.5.0 (Windows) or newer; with an older server it says so and stays off.
+  An account on this phone only just keeps the choice for later.
+- **How.** The vault key is wrapped with **X25519 + ML-KEM-768** together
+  (hybrid): it stays secret as long as either holds. The post-quantum keys
+  come from the account's keyset, so every device has the same ones and
+  nothing new has to be kept. They are vouched for by the account's signing
+  key and by an **ML-DSA-65** signature, so your fingerprint does not change
+  and a server cannot swap them in: keys whose signatures do not check out
+  are ignored (the fingerprint check says so, and the vault key then goes the
+  classic way).
+- **When.** A new wrap is post-quantum when the server can keep it, the
+  member has published checked post-quantum keys (for you: your switch is
+  on) and the vault is in the current format; otherwise it is classic, as
+  before. Your new vaults, sharing and **Change key** all follow this.
+- **Members** shows each member's copy as *post-quantum* or *classic*, as
+  the server reports it (an older server does not: then only the copies this
+  phone wrapped are marked).
+- **Upgrade to post-quantum.** A key that was already wrapped the classic
+  way may already have been copied, so wrapping the same key again does not
+  help. For a vault you own whose members all have post-quantum keys,
+  *Members* offers **Upgrade to post-quantum**: it is **Change key** — a new
+  key, the vault re-encrypted, every copy wrapped post-quantum. It is never
+  done by itself.
+
+Older wraps keep working; nothing changes until you turn the switch on. The
+cryptography is BouncyCastle's ML-KEM (FIPS 203) and ML-DSA (FIPS 204), held
+to the PC's own test vectors byte for byte, and the PC's code opens what the
+phone wraps (see [How it is kept in step with the PC](#how-it-is-kept-in-step-with-the-pc)).
 
 ## Installing
 
@@ -143,7 +188,8 @@ screen uses a colour of its own.
   away); **Sync when I unlock** (a full sync, off until you turn it on;
   questions wait for Sync. Whether you are still in each shared vault is
   checked at every unlock either way); **Change address or certificate** of the server (no sign-up
-  code); **Save kit** again; **Updates**: Check for a new version, and a
+  code); **Post-quantum protection** (off until you turn it on, see
+  [New in 1.1](#new-in-11-post-quantum-protection)); **Save kit** again; **Updates**: Check for a new version, and a
   check when the app starts (off until you turn it on). The check is one
   request to GitHub for this app's releases. A newer version shows
   **Download**, which opens its APK (only a file of this app's own GitHub
@@ -184,6 +230,16 @@ cryptography, sync), tested on a PC without a phone.
   byte can be compared.
 - `tools/check_on_pc.py` goes the other way: the PC's code opens what the
   Kotlin code made.
+- **Post-quantum** (1.1): `make_vectors.py` also takes the PC's own
+  post-quantum groups (its `tests/fixtures/make_pq_vectors.py`): fixed
+  keysets → seeds and ML-KEM / ML-DSA public keys (every byte), the Ed25519
+  signature on them, the PC's ML-DSA signatures (which must verify here),
+  forged key sets (which must be refused), and hybrid wraps the PC made
+  (which must open here) or damaged (which must not). `check_on_pc.py` checks
+  the phone's PQ keys, both signatures and hybrid wraps with the PC's code.
+  The lab test turns post-quantum on for PCs and the phone and checks, on the
+  server, which wraps are hybrid (1181 bytes) and which classic (93) after
+  sharing, Change key and Upgrade, and that the PCs open them.
 - `tools/lab_server.py` starts a real SecretSpace Server over HTTPS and fills
   it **with the PC app's own code**: an account with a personal vault, a
   second vault, and a vault another account shares with it. The Kotlin
