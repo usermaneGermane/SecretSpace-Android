@@ -35,12 +35,28 @@ private val ROLES = listOf(
 fun roleLabel(role: String) = ROLES.firstOrNull { it.first == role }?.second ?: role.ifEmpty { "Member" }
 private fun a(word: String) = (if (word.take(1) in setOf("a", "e", "i", "o", "u")) "an " else "a ") + word
 
+/** How a member's copy of the vault key is wrapped, in words (the PC's sharing_ui.WRAP_LABELS). */
+private val WRAP_LABELS = mapOf("pq" to "post-quantum", "classic" to "classic")
+
+/**
+ * The line under a member's name (the PC's sharing_ui.member_detail): role,
+ * how their copy of the key is wrapped (when known), and whether the
+ * fingerprint was checked.
+ */
+fun memberDetail(m: AccountSync.Member): String {
+    val parts = mutableListOf(roleLabel(m.role))
+    WRAP_LABELS[m.wrap]?.let { parts += it }
+    if (!m.me) parts += if (m.verified) "fingerprint checked on this phone" else "fingerprint not checked on this phone"
+    return parts.joinToString("  ·  ")
+}
+
 /** What a dialog on the Members screen is about. */
 private sealed interface MemberAsk {
     data object Add : MemberAsk
     data class Fingerprint(val keys: AccountSync.ContactKeys, val role: String?) : MemberAsk   // role: sharing
     data class Remove(val username: String) : MemberAsk
     data object ChangeKey : MemberAsk
+    data object Upgrade : MemberAsk
     data class Role(val username: String, val role: String) : MemberAsk
 }
 
@@ -57,15 +73,21 @@ fun MembersScreen(state: AppState, vaultId: String) {
     val name = open.account.vaultFile(vaultId).name
     val owner = open.account.vaultRole(vaultId) == AccountStore.ROLE_OWNER
     var members by remember(vaultId) { mutableStateOf<List<AccountSync.Member>?>(null) }
+    /** Offer "Upgrade to post-quantum" (owner decision D2)? */
+    var upgrade by remember(vaultId) { mutableStateOf(false) }
     var ask by remember { mutableStateOf<MemberAsk?>(null) }
 
     fun reload() = state.run("Asking the server…") {
-        members = withContext(Dispatchers.IO) { open.members(vaultId) }
+        val (list, offered) = withContext(Dispatchers.IO) { open.membersAndUpgrade(vaultId) }
+        members = list
+        upgrade = offered
     }
 
     /** A step on the server, then the list again. */
     fun step(what: String, work: () -> Unit) = state.run(what) {
-        members = withContext(Dispatchers.IO) { work(); open.members(vaultId) }
+        val (list, offered) = withContext(Dispatchers.IO) { work(); open.membersAndUpgrade(vaultId) }
+        members = list
+        upgrade = offered
     }
 
     LaunchedEffect(vaultId) { reload() }
@@ -101,6 +123,17 @@ fun MembersScreen(state: AppState, vaultId: String) {
                         }
                     }, role = { ask = MemberAsk.Role(m.username, m.role) }, remove = { ask = MemberAsk.Remove(m.username) })
                     Gap(Sp.s)
+                }
+            }
+            if (owner && upgrade) {
+                Gap()
+                Card {
+                    SectionLabel("Post-quantum")
+                    Text("Everyone here has post-quantum keys. Give the vault a new key that is protected against " +
+                        "quantum computers too.", style = Type.body, color = Look.c.text)
+                    Gap(Sp.s)
+                    MainButton("Upgrade to post-quantum", { ask = MemberAsk.Upgrade }, Modifier.fillMaxWidth(),
+                        enabled = state.busy == null)
                 }
             }
             if (owner) {
@@ -155,6 +188,12 @@ fun MembersScreen(state: AppState, vaultId: String) {
             ask = null
             step("Changing the key…") { open.changeKey(vaultId) }
         }
+        MemberAsk.Upgrade -> ConfirmDialog("Upgrade to post-quantum", "Give “$name” a new, post-quantum protected " +
+            "key?\n\nThis is Change key: every member gets the new key with their next sync. The vault is synced " +
+            "first." + unchecked(), "Upgrade", danger = false, { ask = null }) {
+            ask = null
+            step("Upgrading the key…") { open.changeKey(vaultId) }
+        }
     }
 }
 
@@ -166,12 +205,7 @@ private fun MemberCard(m: AccountSync.Member, owner: Boolean, check: () -> Unit,
             Spacer(Modifier.width(Sp.m))
             Column(Modifier.weight(1f)) {
                 Text(m.username + if (m.me) "  (you)" else "", style = Type.bodyBold, color = Look.c.text)
-                val detail = when {
-                    m.me -> roleLabel(m.role)
-                    m.verified -> roleLabel(m.role) + "  ·  fingerprint checked on this phone"
-                    else -> roleLabel(m.role) + "  ·  fingerprint not checked on this phone"
-                }
-                Text(detail, style = Type.small, color = if (!m.me && !m.verified) Look.c.warn else Look.c.muted)
+                Text(memberDetail(m), style = Type.small, color = if (!m.me && !m.verified) Look.c.warn else Look.c.muted)
             }
         }
         if (!m.me && (!m.verified || owner)) Row(Modifier.fillMaxWidth()) {
@@ -219,6 +253,12 @@ private fun FingerprintDialog(keys: AccountSync.ContactKeys, sharing: Boolean, d
                 Text("Warning: the server now gives DIFFERENT keys for $who than this phone has seen before. That " +
                     "happens when an account was deleted and made again — or when someone is pretending to be $who. " +
                     "Go on only if $who confirms the fingerprint below.", style = Type.small, color = Look.c.danger)
+            }
+            if (keys.pqWarning.isNotEmpty()) {
+                // Never trusted: the share (if any) is classic, as for an account without post-quantum keys.
+                Gap(Sp.s)
+                Text(keys.pqWarning + " The vault key goes to them the classic way.", style = Type.small,
+                    color = Look.c.warn)
             }
             Gap(Sp.m)
             SectionLabel("$who's fingerprint must be")
