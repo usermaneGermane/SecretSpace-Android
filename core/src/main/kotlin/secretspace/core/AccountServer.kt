@@ -56,6 +56,12 @@ open class AccountServer(url: String, private val caFile: String = "", private v
         const val FEATURE_PQ = "pq1"
         const val PQ_TOO_OLD = "This server cannot keep post-quantum keys yet: it needs SecretSpace Server 2.6.0 " +
             "(Linux) / 2.5.0 (Windows) or newer. Post-quantum protection stays off."
+        /**
+         * ... and of one that keeps an ML-DSA-65 signature (``key_sig_pq``) next to
+         * each wrapped key's Ed25519 one, and takes a missing one afterwards
+         * (POST /v2/vaults/{id}/key-sig-pq): DESIGN-PQC.md step 2a.
+         */
+        const val FEATURE_PQ2 = "pq2"
         const val MIN_SERVER = "2.1.0"
         const val CLIENT_HEADER = "X-SecretSpace-Client"
 
@@ -88,8 +94,8 @@ open class AccountServer(url: String, private val caFile: String = "", private v
         SSLContext.getInstance("TLS").apply { init(null, trust.trustManagers, null) }
     }
 
-    /** One call. Answers are JSON objects. */
-    internal fun request(method: String, path: String, body: JsonElement? = null,
+    /** One call. Answers are JSON objects. Open, so a test can see what is sent. */
+    internal open fun request(method: String, path: String, body: JsonElement? = null,
                          headers: Map<String, String> = emptyMap()): JsonObject {
         val connection = try {
             URI(url + path).toURL().openConnection() as HttpURLConnection
@@ -182,6 +188,7 @@ open class AccountServer(url: String, private val caFile: String = "", private v
     fun hasRecovery() = has(FEATURE_RECOVERY)
     fun hasSignedKeys() = has(FEATURE_SIGNED_KEYS)
     fun hasPq() = has(FEATURE_PQ)
+    fun hasPq2() = has(FEATURE_PQ2)
 
     private fun obj(vararg pairs: Pair<String, String>) =
         JsonObject(pairs.associate { it.first to JsonPrimitive(it.second) })
@@ -240,23 +247,37 @@ open class AccountServer(url: String, private val caFile: String = "", private v
 
     open fun members(vaultId: String) = request("GET", "/v2/vaults/$vaultId/members")
 
-    fun putKeySig(vaultId: String, keySig: String) {
-        request("PUT", "/v2/vaults/$vaultId/key-sig", obj("key_sig" to keySig))
+    fun putKeySig(vaultId: String, keySig: String, keySigPq: String = "") {
+        val body = linkedMapOf("key_sig" to keySig)
+        if (keySigPq.isNotEmpty()) body["key_sig_pq"] = keySigPq
+        request("PUT", "/v2/vaults/$vaultId/key-sig", obj(*body.toList().toTypedArray()))
     }
 
-    fun createVault(vaultId: String, sealedName: String, wrappedKey: String, keySig: String = "") =
-        request("POST", "/v2/vaults", obj("id" to vaultId, "name" to sealedName, "wrapped_key" to wrappedKey,
-            "key_sig" to keySig))
+    /**
+     * Add the ML-DSA signature to ``member``'s wrapped key, which this account
+     * signed with Ed25519 before (step 2a back-fill). Set once.
+     */
+    fun putKeySigPq(vaultId: String, member: String, keySigPq: String) {
+        request("POST", "/v2/vaults/$vaultId/key-sig-pq", obj("member" to member, "key_sig_pq" to keySigPq))
+    }
+
+    fun createVault(vaultId: String, sealedName: String, wrappedKey: String, keySig: String = "",
+                    keySigPq: String = ""): JsonObject {
+        val body = linkedMapOf("id" to vaultId, "name" to sealedName, "wrapped_key" to wrappedKey, "key_sig" to keySig)
+        if (keySigPq.isNotEmpty()) body["key_sig_pq"] = keySigPq
+        return request("POST", "/v2/vaults", obj(*body.toList().toTypedArray()))
+    }
 
     fun renameVault(vaultId: String, sealedName: String) =
         request("PUT", "/v2/vaults/$vaultId/name", obj("name" to sealedName))
 
     /** Add a member or change their role; a new member comes with their wrapped key and its signature. */
     fun putMember(vaultId: String, username: String, role: String, wrappedKey: String? = null,
-                  keySig: String? = null): JsonObject {
+                  keySig: String? = null, keySigPq: String? = null): JsonObject {
         val body = linkedMapOf<String, JsonElement>("role" to JsonPrimitive(role))
         if (!wrappedKey.isNullOrEmpty()) body["wrapped_key"] = JsonPrimitive(wrappedKey)
         if (!keySig.isNullOrEmpty()) body["key_sig"] = JsonPrimitive(keySig)
+        if (!keySigPq.isNullOrEmpty()) body["key_sig_pq"] = JsonPrimitive(keySigPq)
         return request("PUT", "/v2/vaults/$vaultId/members/" + quote(username), JsonObject(body))
     }
 

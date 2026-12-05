@@ -3,6 +3,9 @@ Open what the Kotlin port made, with the PC client's own code.
 
     ./gradlew :core:test
     py -3 tools/check_on_pc.py <SecretSpace-Client-Windows>/sourceFiles
+
+Also the post-quantum keys, hybrid wraps and (step 2a) key_sig_pq
+signatures on vault keys made on Android.
 """
 import base64
 import json
@@ -68,6 +71,24 @@ for n, a in enumerate(pq_made["accounts"]):
             checks[f"pq {n}.{m}: not for another member"] = False
         except ac.CryptoError:
             checks[f"pq {n}.{m}: not for another member"] = True
+
+# -- step 2a (DESIGN-PQC.md §11): key_sig_pq made on Android, checked with the PC's verify_pq
+import account_sync                                            # noqa: E402
+
+for n, a in enumerate(pq_made["accounts"]):
+    ks = a["keyset"]
+    for m, k in enumerate(a["key_sigs"]):
+        message = account_sync.key_message(k["vault_hex"], k["generation"], k["member"], k["wrapped"], k["signer"])
+        checks[f"key sig {n}.{m}: same key message"] = base64.b64encode(message).decode() == k["message"]
+        checks[f"key sig {n}.{m}: Ed25519 key_sig checks"] = ac.verify(ac.signing_key_of(ks), message, k["key_sig"])
+        checks[f"key sig {n}.{m}: ML-DSA key_sig_pq checks (verify_pq)"] =             len(base64.b64decode(k["key_sig_pq"])) == ac.MLDSA_SIG_LEN and             ac.verify_pq(ac.mldsa_public_of(ks), message, k["key_sig_pq"])
+        forged = bytearray(base64.b64decode(k["key_sig_pq"]))
+        forged[100] ^= 1
+        other = account_sync.key_message(k["vault_hex"], k["generation"] + 1, k["member"], k["wrapped"], k["signer"])
+        checks[f"key sig {n}.{m}: a changed signature, another generation or key is refused"] = not (
+            ac.verify_pq(ac.mldsa_public_of(ks), message, base64.b64encode(bytes(forged)).decode())
+            or ac.verify_pq(ac.mldsa_public_of(ks), other, k["key_sig_pq"])
+            or ac.verify_pq(ac.mldsa_public_of(ac.new_keyset()), message, k["key_sig_pq"]))
 
 for name, ok in checks.items():
     print(("PASS " if ok else "FAIL ") + name)

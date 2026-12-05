@@ -1,10 +1,11 @@
 # SecretSpace for Android
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 1.1: everything the PC app
+a password manager with its own sync server. **Version 1.2: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 1.1: [post-quantum protection](#new-in-11-post-quantum-protection).**
+apps. New in 1.2: [post-quantum signatures on vault keys](#new-in-12-post-quantum-signatures-on-vault-keys);
+in 1.1: [post-quantum protection](#new-in-11-post-quantum-protection).**
 
 It opens the same accounts and vaults as the apps for
 [Windows](https://github.com/usermaneGermane/SecretSpace-Client-Windows) and
@@ -37,6 +38,26 @@ on your own network. The iPhone app is a separate project.
 | 16c. Removed from a shared vault? It goes right after unlock, every time, not at the next Sync | done (0.13.3) |
 | 17. 1.0.0: the first stable release, after the owner's test on a real phone (30 Nov 2026) | done (1.0.0) |
 | 18. Post-quantum protection, step 1: the switch, hybrid vault keys, the Members marks, Upgrade to post-quantum | done (1.1.0) |
+| 19. Post-quantum signatures on vault keys (step 2a): ML-DSA-65 next to Ed25519, checked, back-filled | done (1.2.0) |
+
+## New in 1.2: post-quantum signatures on vault keys
+
+The same as SecretSpace 4.16 on the PC, and it works together with it.
+
+Every copy of a vault key on the server carries its owner's signature, so a
+server cannot hand out a key of its own making. With **Post-quantum
+protection** on, that signature now comes twice: **Ed25519** as before and
+**ML-DSA-65** over the same thing, so it holds against a quantum forger too.
+
+- Written at new vaults, sharing and **Change key**, once your post-quantum
+  keys are published and the server keeps the new signature (SecretSpace
+  Server 2.7.0 Linux / 2.6.0 Windows or newer); with an older server
+  nothing changes.
+- Keys you signed earlier get the second signature at your next sync, with
+  no new key.
+- A key whose post-quantum signature does not check out against the
+  signer's checked post-quantum keys is **refused**, and nothing is changed.
+  A key with no post-quantum signature is taken on Ed25519 alone, as before.
 
 ## New in 1.1: post-quantum protection
 
@@ -240,6 +261,13 @@ cryptography, sync), tested on a PC without a phone.
   The lab test turns post-quantum on for PCs and the phone and checks, on the
   server, which wraps are hybrid (1181 bytes) and which classic (93) after
   sharing, Change key and Upgrade, and that the PCs open them.
+- **Post-quantum signatures** (1.2): the PC's `pq_key_sigs` group is added
+  as the PC holds it (the groups already in `vectors.json` stay byte for
+  byte as they are): its ML-DSA signatures on vault keys must verify here,
+  the tampered ones must not. `check_on_pc.py` verifies the phone's
+  `key_sig_pq` signatures with the PC's `verify_pq`. The lab test
+  (`PqSign2Test`) writes, checks and back-fills them against the real
+  server, and plays a dishonest server by editing its files.
 - `tools/lab_server.py` starts a real SecretSpace Server over HTTPS and fills
   it **with the PC app's own code**: an account with a personal vault, a
   second vault, and a vault another account shares with it. The Kotlin
@@ -326,10 +354,13 @@ Windows and Linux apps, side by side with them:
   app; the window then says the server is too old.
 - **HTTPS with one command** needs server 2.2.1, and apps 4.0.1 / 2.0.1 to
   keep their sync state when the address changes.
-- **Post-quantum protection** needs Windows 4.15 and server 2.6.0 (Linux) /
-  2.5.0 (Windows). Turn it on only when every device of the account has an
-  app that has it: an older app cannot open a vault key wrapped
-  post-quantum. Older servers keep working; the switch then stays off.
+- **Post-quantum protection** needs server 2.6.0 (Linux) / 2.5.0 (Windows)
+  and Windows 4.15, Linux 2.13, Android 1.1 or iPhone 0.2.1 (iOS 26). Turn
+  it on only when every device of the account has an app that has it: an
+  older app cannot open a vault key wrapped post-quantum. Older servers keep
+  working; the switch then stays off. Post-quantum signatures on vault keys
+  need server 2.7.0 (Linux) / 2.6.0 (Windows) and Windows 4.16; an app
+  without them still accepts the key by its classic signature.
 <!-- compatibility:end -->
 
 ## Building

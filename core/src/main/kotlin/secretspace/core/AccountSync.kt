@@ -51,11 +51,49 @@ object AccountSync {
         ac.sign(account.keyset, keyMessage(vaultHex, generation, member, wrappedKey, account.username))
 
     /**
+     * Does this device add ``key_sig_pq`` to the keys it signs (step 2a)? Its
+     * own PQ protection is ready (switch on, keys on the server) and the
+     * server keeps the field (pq2).
+     */
+    fun signsPq(account: Account, server: AccountServer): Boolean = account.pqReady && server.hasPq2()
+
+    /**
+     * The ML-DSA-65 signature over the SAME key message as [signKey], or ""
+     * when this device does not write one ([signsPq]).
+     */
+    fun signKeyPq(account: Account, server: AccountServer, vaultHex: String, generation: Long, member: String,
+                  wrappedKey: String): String {
+        if (!signsPq(account, server)) return ""
+        return ac.signPq(account.keyset, keyMessage(vaultHex, generation, member, wrappedKey, account.username))
+    }
+
+    /**
+     * The signer's checked ML-DSA key for a ``key_sig_pq``, or null; and the
+     * contact keys to remember once the vault key is taken, or null.
+     */
+    private fun signerMldsa(account: Account, server: AccountServer, signer: String, seen: Account.Contact?,
+                            looked: ContactKeys?): Pair<ByteArray?, ContactKeys?> {
+        if (signer == account.username) return ac.mldsaPublicOf(account.keyset) to null
+        if (looked != null) return looked.mldsaPublic to null          // first sight: just looked up
+        if (seen?.mldsaPublic != null) return seen.mldsaPublic to null
+        // Known before they turned post-quantum on: their PQ keys now, checked against the signing key this
+        // device already has (as in step 1).
+        val keys = lookupContact(account, server, signer)
+        if (keys.status != "known" || keys.mldsaPublic == null) return null to null
+        return keys.mldsaPublic to keys
+    }
+
+    /**
      * Take the vault key the server lists (``there``, one vault of /v2/me)
      * or raise [KeyNotTrusted]. Returns who signed it. For a vault this
      * device does not have yet (``heldFrom`` null) the signer may be anyone,
      * remembered on first sight; for one it has, the signer must be whoever
      * signed the key held now, or someone whose fingerprint was compared.
+     *
+     * Post-quantum (DESIGN-PQC.md step 2a): when the key also carries
+     * ``key_sig_pq``, it must verify with the signer's checked ML-DSA key too,
+     * or the key is refused. Without one, Ed25519 alone is taken (keys signed
+     * before the signer turned post-quantum on).
      */
     fun checkKey(account: Account, server: AccountServer, there: JsonObject, name: String,
                  heldFrom: String? = null): String {
@@ -67,17 +105,20 @@ object AccountSync {
                 "SecretSpace). Sync once from a device that already has this vault, or ask its owner to " +
                 "change the vault's key (Members → Change key). Nothing was changed.",
         )
+        val pqSig = there.text("key_sig_pq") ?: ""
+        var seen: Account.Contact? = null
+        var looked: ContactKeys? = null
         val key: ByteArray = if (signer == account.username) {
             ac.signingKeyOf(account.keyset)
         } else {
-            val seen = account.contact(signer)
+            seen = account.contact(signer)
             val newVault = heldFrom == null
             if (seen != null && (newVault || seen.verified || signer == heldFrom)) {
                 seen.signingKey
             } else if (seen == null && newVault) {
-                val keys = lookupContact(account, server, signer)
-                trustContact(account, keys, false)
-                keys.signingKey
+                // Remembered only once the key checks out (below).
+                looked = lookupContact(account, server, signer)
+                looked.signingKey
             } else {
                 throw KeyNotTrusted(
                     "The server offers a new key for the vault “$name”, signed by “$signer”, whose " +
@@ -94,7 +135,85 @@ object AccountSync {
                 "Nothing was changed, and nothing of this vault was sent. If this keeps happening, do not " +
                 "trust this server with that vault.",
         )
+        var noted: ContactKeys? = null
+        if (pqSig.isNotEmpty()) {
+            val (mldsa, toNote) = signerMldsa(account, server, signer, seen, looked)
+            noted = toNote
+            if (mldsa == null) throw KeyNotTrusted(
+                "The key the server offers for the vault “$name” carries a post-quantum signature by " +
+                    "“$signer”, but this phone cannot check $signer's post-quantum keys. Nothing was changed, " +
+                    "and nothing of this vault was sent.",
+            )
+            if (!ac.verifyPq(mldsa, message, pqSig)) throw KeyNotTrusted(
+                "The post-quantum signature on the key the server offers for the vault “$name” is not by " +
+                    "“$signer” as it claims. Nothing was changed, and nothing of this vault was sent. If this " +
+                    "keeps happening, do not trust this server with that vault.",
+            )
+        }
+        looked?.let { trustContact(account, it, false) }
+        noted?.let { notePqKeys(account, it) }
         return signer
+    }
+
+    /**
+     * Step 2a back-fill: the copies of a vault key that this account signed
+     * with Ed25519 before its PQ protection was ready get their ``key_sig_pq``
+     * now, so existing vaults gain it without a new key.
+     *
+     * - Its own copy (``there``, from /v2/me).
+     * - Other members' copies it signed (an owner who shared or changed the
+     *   key): a server with pq2 hands each such copy back to its signer in
+     *   /members (``signed``), and to nobody else.
+     *
+     * Only what was just recomputed is signed: the key generation must be the
+     * one this device holds, its own copy must be the key it holds, and the
+     * Ed25519 signature on the server must be this account's over exactly the
+     * recomputed key message -- a copy the server changed is never signed.
+     * Returns whether any signature was sent.
+     */
+    fun backfillKeySigPq(account: Account, server: AccountServer, vaultId: String, there: JsonObject): Boolean {
+        if (!signsPq(account, server)) return false
+        val record = account.vaultRecord(vaultId)
+        val held = record.long("key_generation") ?: 0L
+        var sent = backfillOne(account, server, vaultId, held, account.username, there,
+            there.text("key_signer") == account.username &&
+                (there.text("wrapped_key") ?: "") == record.text("wrapped_key") &&
+                (there.long("key_generation") ?: 0L) == held)
+        if ((there.int("members") ?: 1) < 2) return sent         // nobody else holds a copy
+        val listing = server.members(vaultId)
+        if ((listing.long("key_generation") ?: 0L) != held) return sent    // changed meantime: next sync
+        for (member in (listing["members"] as? JsonArray).orEmpty()) {
+            val m = member as? JsonObject ?: continue
+            val name = m.text("username") ?: ""
+            val signed = m["signed"] as? JsonObject
+            if (name.isEmpty() || name == account.username || signed == null) continue
+            sent = backfillOne(account, server, vaultId, held, name, signed, true) || sent
+        }
+        return sent
+    }
+
+    /**
+     * Sign ``member``'s copy (wrapped_key, key_sig, key_sig_pq) when it has no
+     * PQ signature yet and its Ed25519 one is this account's over the key
+     * message recomputed here.
+     */
+    private fun backfillOne(account: Account, server: AccountServer, vaultId: String, generation: Long,
+                            member: String, copy: JsonObject, ours: Boolean): Boolean {
+        val wrapped = copy.text("wrapped_key") ?: ""
+        val keySig = copy.text("key_sig") ?: ""
+        if (!ours || wrapped.isEmpty() || keySig.isEmpty() || !copy.text("key_sig_pq").isNullOrEmpty()) return false
+        val message = try {
+            keyMessage(vaultId, generation, member, wrapped, account.username)
+        } catch (e: CryptoError) {
+            return false                                    // not a wrapped key this version knows
+        }
+        if (!ac.verify(ac.signingKeyOf(account.keyset), message, keySig)) return false
+        try {
+            server.putKeySigPq(vaultId, member, ac.signPq(account.keyset, message))
+        } catch (e: SyncError) {
+            return false                                    // another device was first: it is there
+        }
+        return true
     }
 
     class ContactKeys(
@@ -474,7 +593,8 @@ object AccountSync {
                 val wrapped = record.text("wrapped_key")!!
                 try {
                     server.createVault(vaultId, file.sealedName(), wrapped,
-                        signKey(account, vaultId, file.generation, account.username, wrapped))
+                        signKey(account, vaultId, file.generation, account.username, wrapped),
+                        signKeyPq(account, server, vaultId, file.generation, account.username, wrapped))
                 } catch (e: Conflict409) {
                     // The server still has this vault, but not for this account: it was removed from it and its
                     // copy was put back (as SecretSpace before 0.13 allowed). A vault deleted on the server frees
@@ -519,7 +639,8 @@ object AccountSync {
             } else if (there.text("key_sig").isNullOrEmpty()) {
                 try {
                     server.putKeySig(vaultId, signKey(account, vaultId, held.toLong(), account.username,
-                        record.text("wrapped_key")!!))
+                        record.text("wrapped_key")!!), signKeyPq(account, server, vaultId, held.toLong(),
+                        account.username, record.text("wrapped_key")!!))
                 } catch (e: SyncError) {
                     // signed meanwhile: nothing to add
                 }
@@ -527,6 +648,9 @@ object AccountSync {
                     account.markVault(vaultId, "key_signer" to JsonPrimitive(account.username))
                 }
             }
+            // A key this account signed before its PQ protection was ready gets its ML-DSA signature now
+            // (step 2a; one without key_sig gets none).
+            backfillKeySigPq(account, server, vaultId, there)
             val role = there.text("role")?.takeIf { it in AccountStore.ROLES } ?: AccountStore.ROLE_OWNER
             if (role != account.vaultRole(vaultId)) {
                 account.markVault(vaultId, "role" to JsonPrimitive(role))
@@ -573,6 +697,7 @@ object AccountSync {
                 throw SyncError("The server lists a vault this account cannot open (${e.message}). Nothing was changed.")
             }
             account.markVault(vaultId, "key_signer" to JsonPrimitive(signer))
+            backfillKeySigPq(account, server, vaultId, there)
             changes.added += file.name
         }
         return changes
@@ -700,7 +825,8 @@ object AccountSync {
         if (file.personal) throw SyncError("The personal vault cannot be shared; make another vault for that.")
         val wrapped = wrap(account, server, file.vaultKey, file.id, file.fmt, keys.username, keys)
         server.putMember(vaultId, keys.username, role, wrapped,
-            signKey(account, vaultId, file.generation, keys.username, wrapped))
+            signKey(account, vaultId, file.generation, keys.username, wrapped),
+            signKeyPq(account, server, vaultId, file.generation, keys.username, wrapped))
         trustContact(account, keys, true)
         noteWrapKinds(account, vaultId, mapOf(keys.username to ac.wrapKind(wrapped)))
         val count = (server.members(vaultId)["members"] as? JsonArray)?.size ?: 1
@@ -778,7 +904,7 @@ object AccountSync {
             wrapped[name] = wrap(account, server, newKey, file.id, fmt, name, keys)
         }
         val sigs = wrapped.mapValues { e -> JsonPrimitive(signKey(account, vaultId, generation, e.key, e.value)) }
-        val body = JsonObject(mapOf(
+        val fields = linkedMapOf<String, kotlinx.serialization.json.JsonElement>(
             "generation" to JsonPrimitive(generation),
             "remove" to JsonArray(remove.map { JsonPrimitive(it) }),
             "wrapped_keys" to JsonObject(wrapped.mapValues { JsonPrimitive(it.value) }),
@@ -787,8 +913,13 @@ object AccountSync {
             "blob" to JsonPrimitive(ac.encryptVault(newKey, file.id, generation,
                 Py.json(Entries.validateVault(Py.deepCopyObj(merged))), fmt)),
             "revision" to JsonPrimitive(sync.revision),
-        ))
-        val view = server.rotate(vaultId, body)
+        )
+        if (signsPq(account, server)) {
+            fields["key_sigs_pq"] = JsonObject(wrapped.mapValues { e ->
+                JsonPrimitive(signKeyPq(account, server, vaultId, generation, e.key, e.value))
+            })
+        }
+        val view = server.rotate(vaultId, JsonObject(fields))
         // The server has it; now this phone. (Interrupted here, the next sync takes the key from the server.)
         account.rekeyVault(vaultId, wrapped.getValue(account.username), generation.toInt())
         account.markVault(vaultId, "key_signer" to JsonPrimitive(account.username))
