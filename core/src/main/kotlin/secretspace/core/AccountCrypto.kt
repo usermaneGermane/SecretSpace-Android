@@ -485,6 +485,27 @@ object AccountCrypto {
         return mlkemPub to mldsaPub
     }
 
+    /**
+     * ML-DSA-65 signature (3309 bytes, base64) by the account's PQ key --
+     * step 2a: ``key_sig_pq`` next to the Ed25519 ``key_sig``. ML-DSA signing
+     * is randomised, so two signatures over one message differ; both verify.
+     */
+    fun signPq(keyset: Map<String, String>, message: ByteArray): String = b64(mldsaSign(keyset, message))
+
+    /**
+     * Did the owner of ``mldsaPublic`` (ML-DSA-65) sign ``message``? Never
+     * throws: junk, a wrong length or an empty signature is simply no.
+     */
+    fun verifyPq(mldsaPublic: ByteArray, message: ByteArray, signature: String): Boolean {
+        val raw = try {
+            Base64.getDecoder().decode(signature)
+        } catch (e: IllegalArgumentException) {
+            return false
+        }
+        return raw.size == MLDSA_SIG_LEN && mldsaPublic.size == MLDSA_PUBLIC_LEN &&
+            mldsaVerify(mldsaPublic, message, raw)
+    }
+
     private fun pqWrapKey(ssK: ByteArray, ssX: ByteArray, ephPub: ByteArray, ct: ByteArray,
                           xPub: ByteArray, mlkemPub: ByteArray): ByteArray =
         hkdf(ssK + ssX, ephPub + ct + xPub + sha256(mlkemPub), NOW.label("wrap key pq"))

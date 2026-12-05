@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import secretspace.core.AccountCrypto as ac
 import java.io.File
@@ -63,6 +64,19 @@ class ExportForPcTest {
                 put("fields", JsonObject(fields.mapValues { JsonPrimitive(it.value) }))
                 put("wraps", JsonArray(wraps))
                 put("mldsa_hello", ac.b64(ac.mldsaSign(keyset, "hello".toByteArray())))
+                // step 2a: key_sig_pq (ML-DSA-65) next to key_sig (Ed25519), over the same key message
+                put("key_sigs", JsonArray(wraps.flatMap { w ->
+                    val wrapped = w["wrapped"]!!.jsonPrimitive.content
+                    val vaultHex = ac.unb64(w["vault_id"]!!.jsonPrimitive.content, "id").toHex()
+                    listOf(user to 0L, "bob ✓" to 3L).map { (member, generation) ->
+                        val message = AccountSync.keyMessage(vaultHex, generation, member, wrapped, user)
+                        buildJsonObject {
+                            put("vault_hex", vaultHex); put("generation", generation); put("member", member)
+                            put("wrapped", wrapped); put("signer", user); put("message", ac.b64(message))
+                            put("key_sig", ac.sign(keyset, message)); put("key_sig_pq", ac.signPq(keyset, message))
+                        }
+                    }
+                }))
             }
         }
         File("build/android-pq-made.json").writeText(JsonObject(mapOf("accounts" to JsonArray(accounts))).toString(),
