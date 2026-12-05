@@ -3,6 +3,7 @@ package secretspace.core
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import secretspace.core.Disk.flag
 import secretspace.core.Disk.int
 import secretspace.core.Disk.long
@@ -99,6 +100,10 @@ object AccountSync {
     class ContactKeys(
         val username: String, val publicKey: ByteArray, val signingKey: ByteArray,
         val fingerprint: String, val status: String, val verified: Boolean,
+        /** Post-quantum keys, only when both their signatures checked out; else null. */
+        val mlkemPublic: ByteArray? = null, val mldsaPublic: ByteArray? = null,
+        /** Said when the server's PQ keys did not check out (they were ignored), else "". */
+        val pqWarning: String = "",
     )
 
     /** Another account's keys from the server, set against what this device saw before. */
@@ -114,19 +119,201 @@ object AccountSync {
             "“$name” has not used a SecretSpace version that can share vaults yet. Ask them to update and sync once.",
         )
         if (name == account.username) throw SyncError("That is your own account.")
+        // Post-quantum keys (DESIGN-PQC.md §3): taken only when both signatures hold -- Ed25519 by the signing
+        // key above, ML-DSA by the new key itself. A bad signature means no PQ keys, never trusted ones.
+        var mlkem: ByteArray? = null
+        var mldsa: ByteArray? = null
+        var pqWarning = ""
+        val pqFields = PQ_FIELDS.associateWith { reply.text(it) }
+        if (pqFields.values.any { !it.isNullOrEmpty() }) {
+            try {
+                val (k, d) = ac.verifyPqKeys(signing, name, pqFields)
+                mlkem = k
+                mldsa = d
+            } catch (e: CryptoError) {
+                pqWarning = "The server's post-quantum keys for “$name” do not check out; they were ignored."
+            }
+        }
         val seen = account.contact(name)
         var status = "new"
         var verified = false
         if (seen != null) {
-            val same = seen.publicKey.contentEquals(public) && seen.signingKey.contentEquals(signing)
+            var same = seen.publicKey.contentEquals(public) && seen.signingKey.contentEquals(signing)
+            // PQ keys are set once: different ones, or none where there were some, is a change like the other
+            // keys. (Some where there were none is the account turning post-quantum on.)
+            if (seen.mlkemPublic != null &&
+                (!seen.mlkemPublic.contentEquals(mlkem) || !seen.mldsaPublic.contentEquals(mldsa))
+            ) same = false
             status = if (same) "known" else "changed"
             verified = same && seen.verified
         }
-        return ContactKeys(name, public, signing, ac.accountFingerprint(public, signing), status, verified)
+        return ContactKeys(name, public, signing, ac.accountFingerprint(public, signing), status, verified,
+            mlkem, mldsa, pqWarning)
     }
 
+    private val PQ_FIELDS = listOf("mlkem_public", "mldsa_public", "pq_sig", "pq_sig_mldsa")
+
     fun trustContact(account: Account, keys: ContactKeys, verified: Boolean) =
-        account.rememberContact(keys.username, keys.publicKey, keys.signingKey, verified)
+        account.rememberContact(keys.username, keys.publicKey, keys.signingKey, verified, keys.mlkemPublic,
+            keys.mldsaPublic)
+
+    /** A known contact who has since published checked PQ keys: remember them, keeping whether the fingerprint was compared. */
+    fun notePqKeys(account: Account, keys: ContactKeys) {
+        val seen = account.contact(keys.username) ?: return
+        if (keys.status == "known" && keys.mlkemPublic != null && seen.mlkemPublic == null) {
+            trustContact(account, keys, seen.verified)
+        }
+    }
+
+    // ------------------------------------------------------------------ post-quantum protection (DESIGN-PQC.md; D1, D2)
+    /**
+     * The account's PQ keys onto its server, once, when its switch is on and
+     * the server has pq1. Notes whether the server holds THIS account's PQ
+     * keys ([Account.pqPublished]). Returns that.
+     */
+    fun publishPqKeys(account: Account, server: AccountServer, me: JsonObject? = null): Boolean {
+        if (!server.hasPq()) return false
+        val ours = ac.b64(ac.mlkemPublicOf(account.keyset))
+        val there = (me ?: server.me()).text("mlkem_public") ?: ""
+        if (there.isNotEmpty()) {
+            // Set before (by this or another device of the account).
+            account.setPqPublished(there == ours)
+            return account.pqPublished
+        }
+        if (!account.pqEnabled) {
+            account.setPqPublished(false)
+            return false
+        }
+        try {
+            server.putPqKeys(ac.signPqKeys(account.keyset, account.username))
+        } catch (e: Conflict409) {
+            // Another device of the account was first: they are the same keys.
+            account.setPqPublished((server.me().text("mlkem_public") ?: "") == ours)
+            return account.pqPublished
+        }
+        account.setPqPublished(true)
+        return true
+    }
+
+    /**
+     * Settings -> "Post-quantum protection". Off: only remembered (keys on a
+     * server stay there; they cannot be withdrawn). On: an account on a server
+     * publishes its PQ keys now -- a server without pq1 throws SyncError and
+     * the switch stays off. Returns "off", "stored" (no server) or "published".
+     * ``session``: a server to log in to instead of the account's (tests).
+     */
+    fun setPqProtection(account: Account, on: Boolean, session: AccountServer? = null): String {
+        if (!on) {
+            account.setPqEnabled(false)
+            return "off"
+        }
+        if (account.server == null) {
+            account.setPqEnabled(true)
+            return "stored"
+        }
+        val server = loggedIn(account, session)
+        try {
+            if (!server.hasPq()) throw SyncError(AccountServer.PQ_TOO_OLD)
+            account.setPqEnabled(true)
+            try {
+                publishPqKeys(account, server)
+            } catch (e: SyncError) {
+                account.setPqEnabled(false)
+                throw e
+            }
+        } finally {
+            server.logout()
+        }
+        return "published"
+    }
+
+    /**
+     * Is a hybrid wrap written for ``name`` (DESIGN-PQC.md §6)? The server has
+     * pq1, the vault is in the current format, and the member's PQ keys are
+     * published and checked -- for this account, its switch is on and its keys
+     * are on the server.
+     */
+    internal fun pqFor(account: Account, server: AccountServer, fmt: Format, name: String,
+                       keys: ContactKeys? = null): Boolean {
+        if (fmt !== ac.NOW || !server.hasPq()) return false
+        if (name == account.username) return account.pqReady
+        return keys?.mlkemPublic != null && keys.mldsaPublic != null
+    }
+
+    private fun wrap(account: Account, server: AccountServer, key: ByteArray, vaultId: ByteArray, fmt: Format,
+                     name: String, keys: ContactKeys? = null): String {
+        if (name == account.username) return account.wrapForSelf(key, vaultId, pqFor(account, server, fmt, name), fmt)
+        val them = keys ?: throw IllegalArgumentException("no keys for $name")
+        if (pqFor(account, server, fmt, name, them)) {
+            return ac.wrapKeyPq(them.publicKey, them.mlkemPublic!!, key, vaultId, name)
+        }
+        return ac.wrapKey(them.publicKey, key, vaultId, name, fmt)
+    }
+
+    /**
+     * A vault made here, about to go onto the server for the first time: its
+     * key wrapped as this server can take it (hybrid only with pq1). The key
+     * has never left this device, so wrapping it again is safe.
+     */
+    private fun ownWrapForServer(account: Account, server: AccountServer, vaultId: String, record: JsonObject): JsonObject {
+        val file = account.vaultFile(vaultId)
+        val wanted = pqFor(account, server, file.fmt, account.username)
+        if ((ac.wrapKind(record.text("wrapped_key") ?: "") == "pq") == wanted) return record
+        account.markVault(vaultId, "wrapped_key" to JsonPrimitive(account.wrapForSelf(file.vaultKey, file.id, wanted,
+            file.fmt)))
+        return account.vaultRecord(vaultId)
+    }
+
+    private fun noteWrapKinds(account: Account, vaultId: String, kinds: Map<String, String>, replace: Boolean = false) {
+        val known = if (replace) linkedMapOf() else LinkedHashMap(account.vaultRecord(vaultId).obj("wrap_kinds").orEmpty())
+        kinds.forEach { (k, v) -> known[k] = JsonPrimitive(v) }
+        account.markVault(vaultId, "wrap_kinds" to JsonObject(known))
+    }
+
+    /**
+     * "pq", "classic", or "" when not known. A server with pq1 says it for
+     * every member in /members ("wrap", from the stored wrapped key's length);
+     * an older one does not, and then only what this account holds itself and
+     * what this device wrapped are known.
+     */
+    fun wrapKindOf(account: Account, vaultId: String, member: String, listed: JsonObject? = null): String {
+        if (listed != null && "wrap" in listed) {
+            val found = (listed["wrap"] as? JsonPrimitive)?.contentOrNull ?: ""
+            return if (found == "pq" || found == "classic") found else ""
+        }
+        val record = account.vaultRecord(vaultId)
+        val held = record.text("wrapped_key")
+        if (member == account.username && !held.isNullOrEmpty()) return ac.wrapKind(held)
+        return record.obj("wrap_kinds")?.text(member) ?: ""
+    }
+
+    /**
+     * Decision D2: show "Upgrade to post-quantum" for a vault this account
+     * owns when everyone in it (this account included) has checked PQ keys
+     * but not every copy of its key is known to be a hybrid wrap. Pressing it
+     * is Change key ([changeKey]), which then writes hybrid wraps. Never done
+     * on its own.
+     */
+    fun pqUpgradeOffered(account: Account, server: AccountServer, vaultId: String): Boolean {
+        if (vaultId == account.personalId || account.vaultRole(vaultId) != AccountStore.ROLE_OWNER ||
+            !account.pqReady || !server.hasPq()
+        ) return false
+        val listing = server.members(vaultId)
+        if (!membersConverted(listing)) return false
+        val listed = (listing["members"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        if (listed.all { wrapKindOf(account, vaultId, it.text("username") ?: "", it) == "pq" }) return false
+        for (m in listed) {
+            val name = m.text("username") ?: ""
+            if (name == account.username) continue
+            val keys = try {
+                lookupContact(account, server, name)
+            } catch (e: SyncError) {
+                return false
+            }
+            if (keys.status == "changed" || keys.mlkemPublic == null) return false
+        }
+        return true
+    }
 
     // ------------------------------------------------------------------ sessions
     fun serverFor(account: Account): AccountServer {
@@ -258,6 +445,7 @@ object AccountSync {
             return changes
         }
         if (server.hasSharing() && me.text("signing_key").isNullOrEmpty()) server.putSigningKey(account.signingKey)
+        publishPqKeys(account, server, me)
         if (server.hasRecovery() && !me.flag("can_recover")) server.putRecoveryProof(ac.recoveryProof(account.keyset))
         val sealed = me.text("recovery")
         if (!sealed.isNullOrEmpty() && sealed != account.sealedFiles()["recovery"]) account.setRecovery(sealed)
@@ -282,6 +470,7 @@ object AccountSync {
                     }
                     continue
                 }
+                record = ownWrapForServer(account, server, vaultId, record)
                 val wrapped = record.text("wrapped_key")!!
                 try {
                     server.createVault(vaultId, file.sealedName(), wrapped,
@@ -296,7 +485,8 @@ object AccountSync {
                     continue
                 }
                 account.markVault(vaultId, "on_server" to yes(true), "gone_from_server" to yes(false),
-                    "key_signer" to JsonPrimitive(account.username))
+                    "key_signer" to JsonPrimitive(account.username),
+                    "wrap_kinds" to JsonObject(mapOf(account.username to JsonPrimitive(ac.wrapKind(wrapped)))))
                 changes.uploaded += file.name
                 continue
             }
@@ -508,23 +698,26 @@ object AccountSync {
         if (account.vaultRole(vaultId) != AccountStore.ROLE_OWNER) throw SyncError("Only an owner of this vault can share it.")
         val file = account.vaultFile(vaultId)
         if (file.personal) throw SyncError("The personal vault cannot be shared; make another vault for that.")
-        val wrapped = ac.wrapKey(keys.publicKey, file.vaultKey, file.id, keys.username, file.fmt)
+        val wrapped = wrap(account, server, file.vaultKey, file.id, file.fmt, keys.username, keys)
         server.putMember(vaultId, keys.username, role, wrapped,
             signKey(account, vaultId, file.generation, keys.username, wrapped))
         trustContact(account, keys, true)
+        noteWrapKinds(account, vaultId, mapOf(keys.username to ac.wrapKind(wrapped)))
         val count = (server.members(vaultId)["members"] as? JsonArray)?.size ?: 1
         account.markVault(vaultId, "members" to JsonPrimitive(maxOf(1, count)))
     }
 
     class Member(val username: String, val role: String, val addedBy: String, val addedAt: String,
-                 val me: Boolean, val verified: Boolean)
+                 val me: Boolean, val verified: Boolean,
+                 /** How their copy of the vault key is wrapped: "pq", "classic" or "" (not known). */
+                 val wrap: String = "")
 
     /** The vault's members as the server lists them, with "me" and "fingerprint checked on this phone". */
     fun listMembers(account: Account, server: AccountServer, vaultId: String): List<Member> {
         val found = (server.members(vaultId)["members"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.map { m ->
             val name = m.text("username") ?: ""
             Member(name, m.text("role") ?: "", m.text("added_by") ?: "", m.text("added_at") ?: "",
-                name == account.username, account.contact(name)?.verified == true)
+                name == account.username, account.contact(name)?.verified == true, wrapKindOf(account, vaultId, name, m))
         }
         account.markVault(vaultId, "members" to JsonPrimitive(maxOf(1, found.size)))
         return found
@@ -572,16 +765,17 @@ object AccountSync {
         val generation = file.generation + 1
         val wrapped = linkedMapOf<String, String>()
         for (name in staying) {
-            val public = if (name == account.username) ac.publicKeyOf(account.keyset) else {
-                val keys = lookupContact(account, server, name)
+            var keys: ContactKeys? = null
+            if (name != account.username) {
+                keys = lookupContact(account, server, name)
                 if (keys.status == "changed") throw KeyChanged(
                     "The server now gives different keys for “$name” than this phone has seen before. Nothing " +
                         "was changed. Check with $name (Members → Check), or remove them too.",
                 )
-                if (keys.status == "new") trustContact(account, keys, false)
-                keys.publicKey
+                if (keys.status == "new") trustContact(account, keys, false) else notePqKeys(account, keys)
             }
-            wrapped[name] = ac.wrapKey(public, newKey, file.id, name, fmt)
+            // Hybrid where every rule of DESIGN-PQC.md §6 holds, else classic.
+            wrapped[name] = wrap(account, server, newKey, file.id, fmt, name, keys)
         }
         val sigs = wrapped.mapValues { e -> JsonPrimitive(signKey(account, vaultId, generation, e.key, e.value)) }
         val body = JsonObject(mapOf(
@@ -598,6 +792,7 @@ object AccountSync {
         // The server has it; now this phone. (Interrupted here, the next sync takes the key from the server.)
         account.rekeyVault(vaultId, wrapped.getValue(account.username), generation.toInt())
         account.markVault(vaultId, "key_signer" to JsonPrimitive(account.username))
+        noteWrapKinds(account, vaultId, wrapped.mapValues { ac.wrapKind(it.value) }, replace = true)
         account.vaultFile(vaultId).saveBase(merged, baseOrigin(server.url, view.int("revision") ?: (sync.revision + 1)))
         account.markVault(vaultId, "members" to JsonPrimitive(staying.size))
         return merged

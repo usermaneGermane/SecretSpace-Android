@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
  * its Android table says what this app does.
  */
 class CompatibilityTest {
-    private val sectionSha256 = "380728067dcfd3eba9de3bc399fa03bab595d7e7771bbb623a4479ab8ef4fbab"
+    private val sectionSha256 = "5234fbb8b70df8c5bdd2466bba7a917535475765bffae13af6563355d1371bd6"
 
     private fun readme(): String {
         var dir: File? = File("").absoluteFile

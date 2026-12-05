@@ -1,6 +1,7 @@
 package secretspace.core
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -35,5 +36,36 @@ class ExportForPcTest {
             put("signature", ac.sign(keyset, "hello".toByteArray()))
         }
         File("build/made-on-android.json").writeText(out.toString(), Charsets.UTF_8)
+    }
+
+    /**
+     * Post-quantum (DESIGN-PQC.md §7): the PQ keys, their two signatures and
+     * hybrid wraps made HERE, for the PC's code to check and open
+     * (tools/check_on_pc.py). Written to core/build/android-pq-made.json.
+     */
+    @Test fun exportPostQuantum() {
+        val accounts = listOf("alex", "Mária", "ﬁancé").map { user ->
+            val keyset = ac.newKeyset()
+            val (kem, dsa) = ac.pqSeeds(keyset)
+            val fields = ac.signPqKeys(keyset, user)
+            val wraps = (1..2).map {
+                val id = ac.newVaultId()
+                val key = ac.newVaultKey()
+                buildJsonObject {
+                    put("vault_id", ac.b64(id)); put("vault_key", ac.b64(key))
+                    put("wrapped", ac.wrapKeyPq(ac.publicKeyOf(keyset), ac.mlkemPublicOf(keyset), key, id, user))
+                }
+            }
+            buildJsonObject {
+                put("username", user)
+                put("keyset", JsonObject(keyset.mapValues { JsonPrimitive(it.value) }))
+                put("mlkem_seed", ac.b64(kem)); put("mldsa_seed", ac.b64(dsa))
+                put("fields", JsonObject(fields.mapValues { JsonPrimitive(it.value) }))
+                put("wraps", JsonArray(wraps))
+                put("mldsa_hello", ac.b64(ac.mldsaSign(keyset, "hello".toByteArray())))
+            }
+        }
+        File("build/android-pq-made.json").writeText(JsonObject(mapOf("accounts" to JsonArray(accounts))).toString(),
+            Charsets.UTF_8)
     }
 }

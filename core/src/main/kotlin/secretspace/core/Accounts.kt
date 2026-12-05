@@ -316,29 +316,68 @@ class Account internal constructor(
     fun setInfo(key: String, value: JsonElement) = writeInfo(info.with(key to value))
 
     // -- other people ------------------------------------------------------
-    class Contact(val publicKey: ByteArray, val signingKey: ByteArray, val verified: Boolean)
+    /**
+     * Another account's keys. The post-quantum keys are kept only once their
+     * signatures checked out (AccountSync.lookupContact); null if none.
+     */
+    class Contact(val publicKey: ByteArray, val signingKey: ByteArray, val verified: Boolean,
+                  val mlkemPublic: ByteArray? = null, val mldsaPublic: ByteArray? = null)
 
     /** The keys this device has seen for another account, or null. */
     fun contact(name: String): Contact? {
         val found = info.obj("fingerprints_seen")?.obj(name) ?: return null
         return try {
             Contact(ac.unb64(found.text("public_key"), "key"), ac.unb64(found.text("signing_key"), "key"),
-                found.flag("verified"))
+                found.flag("verified"),
+                found.text("mlkem_public")?.takeIf { it.isNotEmpty() }?.let { ac.unb64(it, "key") },
+                found.text("mldsa_public")?.takeIf { it.isNotEmpty() }?.let { ac.unb64(it, "key") })
         } catch (e: CryptoError) {
             null
         }
     }
 
-    fun rememberContact(name: String, publicKey: ByteArray, signingKey: ByteArray, verified: Boolean) {
-        val seen = (info.obj("fingerprints_seen") ?: JsonObject(emptyMap())).with(name to JsonObject(mapOf(
+    /** Keep an account's keys, so a later change of them is noticed. The post-quantum keys only when checked (both or none). */
+    fun rememberContact(name: String, publicKey: ByteArray, signingKey: ByteArray, verified: Boolean,
+                        mlkemPublic: ByteArray? = null, mldsaPublic: ByteArray? = null) {
+        val fields = linkedMapOf<String, JsonElement>(
             "public_key" to JsonPrimitive(ac.b64(publicKey)), "signing_key" to JsonPrimitive(ac.b64(signingKey)),
             "verified" to JsonPrimitive(verified), "seen_at" to JsonPrimitive(Disk.utcNow()),
-        )))
+        )
+        if (mlkemPublic != null && mldsaPublic != null) {
+            fields["mlkem_public"] = JsonPrimitive(ac.b64(mlkemPublic))
+            fields["mldsa_public"] = JsonPrimitive(ac.b64(mldsaPublic))
+        }
+        val seen = (info.obj("fingerprints_seen") ?: JsonObject(emptyMap())).with(name to JsonObject(fields))
         writeInfo(info.with("fingerprints_seen" to seen))
     }
 
     fun signingKeyFor(name: String): ByteArray? =
         if (name == username) ac.signingKeyOf(keyset) else contact(name)?.signingKey
+
+    // -- post-quantum protection (DESIGN-PQC.md, owner decision D1) ----------
+    /** Settings -> "Post-quantum protection": off unless the user turns it on (step 1: when every device is updated). */
+    val pqEnabled: Boolean get() = info.flag("pq_on")
+
+    fun setPqEnabled(on: Boolean) = writeInfo(info.with("pq_on" to JsonPrimitive(on)))
+
+    /** Has the account's server got its post-quantum keys (seen in /v2/me)? */
+    val pqPublished: Boolean get() = info.flag("pq_published")
+
+    fun setPqPublished(published: Boolean) {
+        if (pqPublished != published) writeInfo(info.with("pq_published" to JsonPrimitive(published)))
+    }
+
+    /** May a vault key be wrapped to this account post-quantum? Its switch is on and its keys are on its server. */
+    val pqReady: Boolean get() = pqEnabled && pqPublished
+
+    /**
+     * A vault key wrapped to this account's own keys: hybrid when ``pq``
+     * (default: [pqReady], and only in the current format), else classic in ``fmt``.
+     */
+    fun wrapForSelf(key: ByteArray, vaultId: ByteArray, pq: Boolean? = null, fmt: Format = ac.NOW): String =
+        if ((pq ?: pqReady) && fmt === ac.NOW) {
+            ac.wrapKeyPq(ac.publicKeyOf(keyset), ac.mlkemPublicOf(keyset), key, vaultId, username)
+        } else ac.wrapKey(ac.publicKeyOf(keyset), key, vaultId, username, fmt)
 
     // -- its vaults --------------------------------------------------------
     private fun extra(): JsonObject = info.obj("vaults") ?: JsonObject(emptyMap())
@@ -396,7 +435,7 @@ class Account internal constructor(
         if (nameTaken(clean)) throw IllegalArgumentException("There is already a vault called “$clean”.")
         val id = ac.newVaultId()
         val key = ac.newVaultKey()
-        val wrapped = ac.wrapKey(ac.publicKeyOf(keyset), key, id, username)
+        val wrapped = wrapForSelf(key, id)
         val made = VaultFile(vaultsFolder, id, key, clean, false)
         made.save(Entries.emptyVault())
         writeVaults(extra().with(made.hex to JsonObject(mapOf(
@@ -438,8 +477,10 @@ class Account internal constructor(
         val old = vaultFile(vaultId)
         val data = if (old.hasFile) runCatching { old.load() }.getOrNull() else null
         val base = old.loadBase()
+        // What each member's copy of the old key was is no longer known.
         writeVaults(extra().with(vaultId to vaultRecord(vaultId).with(
-            "wrapped_key" to JsonPrimitive(wrappedKey), "key_generation" to JsonPrimitive(generation))))
+            "wrapped_key" to JsonPrimitive(wrappedKey), "key_generation" to JsonPrimitive(generation))
+            .without("wrap_kinds")))
         vaultKeys[vaultId] = newKey
         val new = vaultFile(vaultId)
         if (data != null) new.save(data) else old.removeFiles()
@@ -493,10 +534,11 @@ class Account internal constructor(
         var fresh = info.with("server" to (if (after == null) JsonNull else JsonObject(mapOf(
             "url" to JsonPrimitive(after), "ca_file" to JsonPrimitive(caFile)))))
         if (after != before && !Servers.same(after, before)) {
-            val serverOnly = setOf("on_server", "gone_from_server", "rename_pending", "role", "key_generation", "members")
+            val serverOnly = setOf("on_server", "gone_from_server", "rename_pending", "role", "key_generation", "members",
+                "wrap_kinds")
             fresh = fresh.with("vaults" to JsonObject(extra().mapValues { (_, record) ->
                 JsonObject((record as? JsonObject ?: JsonObject(emptyMap())).filterKeys { it !in serverOnly })
-            }))
+            })).without("pq_published")                // that server had the PQ keys
         }
         writeInfo(fresh)
     }
