@@ -36,10 +36,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import io.github.usermanegermane.secretspace.AppState
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import secretspace.core.AccountSync
-import secretspace.core.SyncError
 import io.github.usermanegermane.secretspace.Prefs
 import io.github.usermanegermane.secretspace.Biometric
 import io.github.usermanegermane.secretspace.Question
@@ -273,41 +270,22 @@ private fun ServerSettings(state: AppState) {
 }
 
 /**
- * Settings -> Post-quantum (DESIGN-PQC.md, owner decision D1): off by
- * default; turning it on publishes the account's post-quantum keys (needs a
- * server with pq1). A refusal stays in view in place of the line under it.
+ * Settings -> Post-quantum: a status line (SecretSpace 5.0, DESIGN-PQC.md §14
+ * item 1; the 1.1 - 1.3 switch is gone: post-quantum is always on).
  */
 @Composable
 private fun PqSettings(state: AppState) {
     val open = state.open ?: return
     @Suppress("UNUSED_VARIABLE") val redraw = state.version
-    var on by remember(open) { mutableStateOf(open.account.pqEnabled) }
-    var publishing by remember(open) { mutableStateOf(false) }
-    var refused by remember(open) { mutableStateOf<String?>(null) }
     Card {
         SectionLabel("Post-quantum")
-        SwitchRow("Post-quantum protection", when {
-            publishing -> "Publishing your post-quantum keys…"
-            refused != null -> refused!!
-            else -> open.pqHint()
-        }, on, state.busy == null) { want ->
-            refused = null
-            if (!want) {
-                open.setPqProtection(false)
-                on = false
-            } else state.run("Publishing your post-quantum keys…") {
-                publishing = true
-                try {
-                    val outcome = withContext(Dispatchers.IO) { open.setPqProtection(true) }
-                    on = true
-                    if (outcome == "published") state.say("Post-quantum protection is on")
-                } catch (e: SyncError) {
-                    on = false
-                    refused = e.message
-                } finally {
-                    publishing = false
-                }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Post-quantum protection", style = Type.bodyBold, color = Look.c.text)
+                Muted(open.pqHint(), style = Type.small)
             }
+            Spacer(Modifier.width(Sp.m))
+            Text("On", style = Type.bodyBold, color = Look.c.green)
         }
         Gap(Sp.xs)
         Muted("Vault keys wrapped with X25519 + ML-KEM-768 together; your post-quantum keys are signed with ML-DSA-65.",

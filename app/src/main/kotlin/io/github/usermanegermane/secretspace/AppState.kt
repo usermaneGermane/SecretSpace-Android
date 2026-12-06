@@ -469,7 +469,10 @@ class AppState(private val context: Context) {
         if (vaultId != ALL && open?.account?.vaultIds()?.contains(vaultId) != true) vaultId = open?.account?.personalId
         return v.added.map { "New from the server: $it" } +
             v.removed.map { "$it: no longer shared with you, so removed from this phone" } +
-            v.gone.map { "$it: deleted on another device, kept on this phone only (see Vaults)" }
+            v.gone.map { "$it: deleted on another device, kept on this phone only (see Vaults)" } +
+            // Owner decision U (5.0): an owner's sync gives a vault not yet post-quantum for everyone a new key.
+            (if (report.upgraded.isEmpty()) emptyList() else
+                listOf("New post-quantum key for: " + report.upgraded.joinToString(", ")))
     }
 
     // ------------------------------------------------------------------ the sync server

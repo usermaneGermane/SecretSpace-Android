@@ -34,19 +34,21 @@ import secretspace.core.AccountCrypto as ac
  * vault key, over the same AccountSync.keyMessage -- the PC's
  * tests/test_pq2.py, against the real server (tools/lab_server.py).
  *
- * - written at create, share, Change key and set-key-sig when this account's
- *   PQ is ready (switch on, keys published) AND the server has "pq2";
+ * - written at create, share, Change key and set-key-sig (5.0: always; the
+ *   server refuses a wrapped key without it);
  * - checked whenever a vault key is taken: present -> it must verify with
  *   the signer's checked ML-DSA key, or the key is refused; missing ->
- *   Ed25519 alone, as before (the transition);
- * - back-filled during sync onto the copies this account signed before its
- *   PQ was ready.
+ *   refused when the signer's PQ keys are known here (V5Test), else Ed25519
+ *   alone (the back-fill window);
+ * - back-filled during sync onto the copies this account signed before it
+ *   had PQ keys. Such copies are made here by taking key_sig_pq off the
+ *   server's files (strip_pq_sigs), as a server from before 4.16 left them.
  *
  * Both ways: what the phone signs is checked by the PC's code (the PCs take
  * those keys, and "pq_signed_by" runs the PC's verify_pq), and the phone
  * takes or refuses what PCs signed. A dishonest server is played by editing
- * its files (members_put, record_put), as the PC's tests do; an older server
- * by a [Stand] that hides "pq2" from /health or rewrites /members.
+ * its files (members_put, record_put), as the PC's tests do, or by a
+ * [Stand] that rewrites /members or what is sent.
  */
 class PqSign2Test {
     private val labFile = System.getenv("SECRETSPACE_LAB")?.takeIf { it.isNotEmpty() }
@@ -82,7 +84,7 @@ class PqSign2Test {
         return OpenAccount(signed.account).also { it.load() }
     }
 
-    /** The same account signed in on another, new phone (its switch: off there). */
+    /** The same account signed in on another, new phone. */
     private fun anotherPhone(who: String): AccountSync.SignedIn {
         val made = kits.getValue(who)
         val store = AccountStore(Files.createTempDirectory("pq2-$who-b").toFile(), PasswordSecretStore(1, 64, 1))
@@ -105,28 +107,23 @@ class PqSign2Test {
     }
 
     /**
-     * The server as it is, but [hidePq2] drops "pq2" from /health (an older
-     * server) and [members] rewrites /members (a lying one). Every call is
-     * kept in [sent]: (method, path, body).
+     * The server as it is, but [members] rewrites /members (a lying one) and
+     * [noRotatePq] sends a rotate without ``key_sigs_pq`` (as an app without
+     * step 2a would). Every call is kept in [sent]: (method, path, body).
      */
     private inner class Stand(
-        val hidePq2: Boolean = false,
         val members: ((JsonObject) -> JsonObject)? = null,
+        val noRotatePq: Boolean = false,
     ) : AccountServer(url, ca) {
         val sent = mutableListOf<Triple<String, String, JsonElement?>>()
-
-        override fun health(): JsonObject {
-            val found = super.health()
-            if (!hidePq2) return found
-            return JsonObject(found + ("features" to JsonArray((found["features"] as JsonArray)
-                .filter { it.jsonPrimitive.content != FEATURE_PQ2 })))
-        }
 
         override fun members(vaultId: String): JsonObject = super.members(vaultId).let { members?.invoke(it) ?: it }
 
         override fun request(method: String, path: String, body: JsonElement?, headers: Map<String, String>): JsonObject {
-            sent += Triple(method, path, body)
-            return super.request(method, path, body, headers)
+            val out = if (noRotatePq && path.endsWith("/rotate") && body is JsonObject) JsonObject(body - "key_sigs_pq")
+            else body
+            sent += Triple(method, path, out)
+            return super.request(method, path, out, headers)
         }
 
         /** Every call that carries or adds a post-quantum key signature. */
@@ -176,6 +173,15 @@ class PqSign2Test {
         pc("pq_signed_by", mapOf("vault" to vaultId, "member" to member, "who" to signer))
 
     private fun pqSigOf(vaultId: String, member: String) = entry(vaultId, member)["key_sig_pq"] as? String ?: ""
+
+    /** The copies as SecretSpace before 4.16 left them: no key_sig_pq. */
+    private fun stripPqSigs(vaultId: String) = pc("strip_pq_sigs", mapOf("vault" to vaultId))
+
+    /** This phone forgets [who]'s PQ keys (as one that met them before they had any), keeping the rest. */
+    private fun forgetPqKeys(open: OpenAccount, who: String) {
+        val seen = open.account.contact(who)!!
+        open.account.rememberContact(who, seen.publicKey, seen.signingKey, seen.verified)
+    }
 
     @Suppress("UNCHECKED_CAST")
     private fun pcSites(who: String, vault: String): List<Any?> {
@@ -229,9 +235,6 @@ class PqSign2Test {
     @Test fun thePqSignatureIsOverTheSameKeyMessageAsEd25519() {
         needLab()
         val a = phone("k2a2")
-        assertEquals("", session(a) { AccountSync.signKeyPq(a.account, it, "ab".repeat(16), 2, "bob", "WRAP") },
-            "none while the switch is off")
-        a.setPqProtection(true)
         val sig = session(a) { AccountSync.signKeyPq(a.account, it, "ab".repeat(16), 2, "bob", "WRAP") }
         val message = AccountSync.keyMessage("ab".repeat(16), 2, "bob", "WRAP", "k2a2")
         assertTrue(ac.verifyPq(ac.mldsaPublicOf(a.account.keyset), message, sig))
@@ -243,7 +246,6 @@ class PqSign2Test {
     @Test fun createIsDualSignedWhenPqIsReady() {
         needLab()
         val a = phone("k2a3")
-        a.setPqProtection(true)
         val box = a.createVault("Box")
         a.add(box, "Bank", "me", "b4nk")
         sync(a)
@@ -257,31 +259,19 @@ class PqSign2Test {
         assertEquals(listOf("Bank"), pcSites("k2a3", "Box"))
     }
 
-    @Test fun nothingPostQuantumIsSignedWhileTheSwitchIsOff() {
-        needLab()
-        val a = phone("k2a4")
-        val spy = Stand()
-        val box = a.createVault("Box")
-        session(a, spy) { AccountSync.reconcileVaults(a.account, it) }
-        session(a, spy) { AccountSync.reconcileVaults(a.account, it) }
-        assertEquals("", pqSigOf(box, "k2a4"))
-        assertEquals(emptyList(), spy.pqSigCalls())
-    }
-
-    /** The phone signs Change key; the member's PC, which trusted the phone's account before PQ, takes it. */
+    /** The phone signs Change key; the member's PC takes it. */
     @Test fun shareAndChangeKeyAreDualSignedAndTheMemberTakesThem() {
         needLab()
         val a = phone("k2a5")
         pcAccount("k2b5")
         val vault = team(a, "k2b5")
-        assertEquals(listOf("Router"), pcSites("k2b5", "Team"))         // bob trusts the phone's account, no PQ
-        a.setPqProtection(true)
+        assertEquals(listOf("Router"), pcSites("k2b5", "Team"))
         a.changeKey(vault)
         for (member in listOf("k2a5", "k2b5")) {
             assertTrue(pqSignedBy(vault, member, a.account.keyset), member)
             assertEquals(true, pcSays(vault, member, "k2a5")["pq"], member)
         }
-        // bob's PC looks the phone account's PQ keys up (checked by its pinned signing key) and takes the new key
+        // bob's PC checks it with the phone account's PQ keys (checked by its pinned signing key) and takes it
         assertEquals(listOf("Router"), pcSites("k2b5", "Team"))
         assertEquals(1L, (membersFile(vault)["key_generation"] as Number).toLong())
     }
@@ -294,6 +284,7 @@ class PqSign2Test {
         pcTeam("k2a6", "k2b6")
         sync(b)
         val vault = idOf(b, "Team")
+        forgetPqKeys(b, "k2a6")                          // as a phone that met alice before she had PQ keys
         assertNull(b.account.contact("k2a6")!!.mldsaPublic)
         val alice = pc("pq_on", mapOf("who" to "k2a6"))
         pc("change_key", mapOf("who" to "k2a6", "name" to "Team"))
@@ -317,7 +308,6 @@ class PqSign2Test {
         assertEquals(listOf("Router"), sites(b.account, vault))
         assertEquals(alice["mldsa_public"], b.account.contact("k2a7")!!.mldsaPublic?.let { ac.b64(it) })
         // the phone's share, taken by a PC on first sight of the phone's account
-        b.setPqProtection(true)
         pcAccount("k2c7")
         val mine = b.createVault("Mine")
         b.add(mine, "Printer", "me", "pr1nt")
@@ -331,32 +321,13 @@ class PqSign2Test {
     @Test fun aSecondDeviceOfTheAccountTakesItsDualSignedVault() {
         needLab()
         val a = phone("k2a8")
-        a.setPqProtection(true)
         val box = a.createVault("Box")
         a.add(box, "Bank", "me", "b4nk")
         sync(a)
         assertTrue(pqSignedBy(box, "k2a8", a.account.keyset))
         val other = anotherPhone("k2a8").account
-        assertFalse(other.pqEnabled)
+        assertTrue(other.pqEnabled)
         assertEquals(listOf("Bank"), sites(other, box))
-    }
-
-    @Test fun aServerWithoutPq2GetsNoPqSignatures() {
-        needLab()
-        val a = phone("k2a9")
-        pcAccount("k2b9")
-        a.setPqProtection(true)
-        val old = Stand(hidePq2 = true)
-        val vault = a.createVault("Team")
-        a.add(vault, "Router", "me", "r0uter")
-        session(a, old) { AccountSync.reconcileVaults(a.account, it) }
-        val keys = a.lookUp("k2b9")
-        session(a, old) { AccountSync.shareVault(a.account, it, vault, keys, AccountStore.ROLE_EDITOR) }
-        session(a, old) { AccountSync.changeKey(a.account, it, vault, a.data.getValue(vault)) }
-        assertEquals(emptyList(), old.pqSigCalls())
-        for (member in listOf("k2a9", "k2b9")) assertEquals("", pqSigOf(vault, member), member)
-        // the hybrid wraps of step 1 still happen (pq1)
-        assertEquals("pq", ac.wrapKind(entry(vault, "k2a9")["wrapped_key"] as String))
     }
 
     @Test fun anOldVaultSignedNowGetsBothSignatures() {
@@ -365,7 +336,6 @@ class PqSign2Test {
         val old = a.createVault("Old")
         sync(a)
         editEntry(old, "k2a10") { e -> listOf("key_sig", "key_signer", "key_sig_pq").forEach { e.remove(it) } }
-        a.setPqProtection(true)
         sync(a)                                              // set-key-sig with key_sig_pq
         assertEquals("k2a10", entry(old, "k2a10")["key_signer"])
         assertTrue(pqSignedBy(old, "k2a10", a.account.keyset))
@@ -375,7 +345,6 @@ class PqSign2Test {
     /** The phone's vault Box with a secret, dual-signed on the server. */
     private fun dual(who: String): Pair<OpenAccount, String> {
         val a = phone(who)
-        a.setPqProtection(true)
         val box = a.createVault("Box")
         a.add(box, "Bank", "me", "b4nk")
         sync(a)
@@ -400,7 +369,8 @@ class PqSign2Test {
         assertEquals(listOf("Bank"), sites(anotherPhone("k2a11").account, box))
     }
 
-    @Test fun aMissingPqSignatureIsTakenOnEd25519Alone() {
+    /** A new phone has not seen its account's PQ keys on the server yet: the back-fill window (V5Test has the refusal). */
+    @Test fun aMissingPqSignatureIsTakenOnEd25519AloneInTheWindow() {
         needLab()
         val (_, box) = dual("k2a12")
         setPqSig(box, "k2a12", "")
@@ -452,25 +422,30 @@ class PqSign2Test {
             ac.signPqKeys(fake, "k2a15") + ("signing_key" to ac.b64(ac.signingKeyOf(fake)))))
         setPqSig(vault, "k2b15", ac.signPq(fake, messageFor(vault, "k2b15")))
         val held = b.account.vaultRecord(vault).long("key_generation")
+        val real = b.account.contact("k2a15")!!.mldsaPublic
+        assertNotNull(real)
         assertFailsWith<KeyNotTrusted> { sync(b) }
         assertEquals(held, b.account.vaultRecord(vault).long("key_generation"))
-        assertNull(b.account.contact("k2a15")!!.mldsaPublic)
+        assertContentEquals(real, b.account.contact("k2a15")!!.mldsaPublic)
     }
 
-    @Test fun anOldStyleRotateLeavesNoStalePqSignature() {
+    @Test fun aRotateWithoutPqSignaturesIsRefusedAndChangesNothing() {
         needLab()
         val a = phone("k2a16")
         pcAccount("k2b16")
         val vault = team(a, "k2b16")
         assertEquals(listOf("Router"), pcSites("k2b16", "Team"))
-        a.setPqProtection(true)
         a.changeKey(vault)
         assertTrue(pqSignedBy(vault, "k2b16", a.account.keyset))
-        // A rotate without key_sigs_pq (an app without step 2a, here: one that does not see pq2).
-        session(a, Stand(hidePq2 = true)) { AccountSync.changeKey(a.account, it, vault, a.data.getValue(vault)) }
-        for (member in listOf("k2a16", "k2b16")) assertEquals("", pqSigOf(vault, member), member)
-        assertEquals(listOf("Router"), pcSites("k2b16", "Team"))     // Ed25519 alone: taken
-        assertEquals(2L, (membersFile(vault)["key_generation"] as Number).toLong())
+        val before = membersFile(vault)
+        // A rotate without key_sigs_pq (an app without step 2a). 5.0 refuses it.
+        val old = Stand(noRotatePq = true)
+        val e = assertFailsWith<SyncError> {
+            session(a, old) { AccountSync.changeKey(a.account, it, vault, a.data.getValue(vault)) }
+        }
+        assertContains(e.message!!, "post-quantum signature")
+        assertTrue(old.sent.any { it.second.endsWith("/rotate") })
+        assertEquals(before, membersFile(vault))
     }
 
     // ===================================================================== D. back-fill
@@ -485,8 +460,8 @@ class PqSign2Test {
         pc("share", mapOf("who" to "k2b17", "name" to "Theirs", "to" to "k2a17", "role" to AccountStore.ROLE_EDITOR))
         sync(a)
         val theirs = idOf(a, "Theirs")
-        assertEquals("", pqSigOf(mine, "k2a17"))
-        a.setPqProtection(true)
+        stripPqSigs(mine)
+        stripPqSigs(theirs)
         val spy = Stand()
         session(a, spy) { AccountSync.reconcileVaults(a.account, it) }
         assertEquals(listOf("/v2/vaults/$mine/key-sig-pq" to "k2a17"),
@@ -499,22 +474,23 @@ class PqSign2Test {
         val again = Stand()
         session(a, again) { AccountSync.reconcileVaults(a.account, it) }
         assertEquals(emptyList(), again.pqSigCalls())
-        // and the account's other devices take the back-filled key
+        // bob back-fills the copy he signed with his own next sync, and the account's other devices take both
+        // (5.0 requires the signature, since bob's PQ keys are known)
+        pc("sync", mapOf("who" to "k2b17"))
+        assertEquals(true, pcSays(theirs, "k2a17", "k2b17")["pq"])
         assertEquals(a.account.vaultIds().toSet(), anotherPhone("k2a17").account.vaultIds().toSet())
     }
 
-    @Test fun backFillWaitsForPqReadyAndPq2() {
+    @Test fun backFillRunsAtEverySync() {
         needLab()
         val a = phone("k2a18")
         val mine = a.createVault("Mine")
         sync(a)
-        sync(a)                                             // switch off
-        assertEquals("", pqSigOf(mine, "k2a18"))
-        a.setPqProtection(true)
-        session(a, Stand(hidePq2 = true)) { AccountSync.reconcileVaults(a.account, it) }
-        assertEquals("", pqSigOf(mine, "k2a18"))
-        sync(a)
-        assertTrue(pqSignedBy(mine, "k2a18", a.account.keyset))
+        repeat(2) {
+            stripPqSigs(mine)
+            sync(a)
+            assertTrue(pqSignedBy(mine, "k2a18", a.account.keyset))
+        }
     }
 
     @Test fun backFillSignsOnlyTheKeyThisDeviceHolds() {
@@ -522,7 +498,7 @@ class PqSign2Test {
         val a = phone("k2a19")
         val mine = a.createVault("Mine")
         sync(a)
-        a.setPqProtection(true)                             // publishes, no sync
+        stripPqSigs(mine)
         val acct = a.account
         session(a) { s ->
             val there = (s.me()["vaults"] as JsonArray).map { it.jsonObject }.single { it.text("id") == mine }
@@ -550,7 +526,10 @@ class PqSign2Test {
         assertTrue(pqSignedBy(mine, "k2a19", acct.keyset))
     }
 
-    /** The phone's vault Team shared with dave and erin (PCs) while its PQ was off; dave has fetched it, erin not. */
+    /**
+     * The phone's vault Team shared with dave and erin (PCs) before it had PQ keys (the server's copies without
+     * key_sig_pq); dave has fetched it, erin not.
+     */
     private fun sharedBeforePq(n: Int): Triple<OpenAccount, String, List<String>> {
         val names = listOf("k2a$n", "k2d$n", "k2e$n")
         val a = phone(names[0])
@@ -558,6 +537,7 @@ class PqSign2Test {
         pcAccount(names[2])
         val vault = team(a, names[1], names[2])
         pc("sync", mapOf("who" to names[1]))
+        stripPqSigs(vault)
         for (member in names) assertEquals("", pqSigOf(vault, member), member)
         return Triple(a, vault, names)
     }
@@ -566,7 +546,6 @@ class PqSign2Test {
         needLab()
         val (a, vault, names) = sharedBeforePq(20)
         val (me, dave, erin) = names
-        a.setPqProtection(true)
         val spy = Stand()
         session(a, spy) { AccountSync.reconcileVaults(a.account, it) }
         assertEquals(names.sorted(), spy.posted())
@@ -596,7 +575,7 @@ class PqSign2Test {
         sync(a)
         val vault = idOf(a, "Daves")
         a.share(vault, a.lookUp("k2e21"), AccountStore.ROLE_EDITOR)       // the phone signs erin's
-        a.setPqProtection(true)
+        stripPqSigs(vault)
         val spy = Stand()
         session(a, spy) { AccountSync.reconcileVaults(a.account, it) }
         assertEquals(listOf("k2e21"), spy.posted())
@@ -618,7 +597,6 @@ class PqSign2Test {
                 else JsonObject(m + ("signed" to JsonObject(m["signed"]!!.jsonObject + ("wrapped_key" to JsonPrimitive(otherWrap)))))
             }
         })
-        a.setPqProtection(true)
         session(a, liar) { AccountSync.reconcileVaults(a.account, it) }
         assertEquals(listOf(names[0], erin).sorted(), liar.posted())
         assertEquals("", pqSigOf(vault, dave))
@@ -635,7 +613,6 @@ class PqSign2Test {
                 else JsonObject(m + ("signed" to JsonObject(m["signed"]!!.jsonObject + ("wrapped_key" to JsonPrimitive("not base64 !")))))
             }
         })
-        a.setPqProtection(true)
         session(a, liar) { AccountSync.reconcileVaults(a.account, it) }   // does not stop
         assertEquals(listOf(me, erin).sorted(), liar.posted())
         assertEquals("", pqSigOf(vault, dave))
@@ -657,7 +634,6 @@ class PqSign2Test {
                     "key_sig" to JsonPrimitive(straySig), "key_sig_pq" to JsonPrimitive("")))))
             }
         })
-        a.setPqProtection(true)
         session(a, liar) { AccountSync.reconcileVaults(a.account, it) }
         assertEquals(names.sorted(), liar.posted())
         assertTrue(pqSignedBy(vault, me, a.account.keyset))
@@ -669,7 +645,6 @@ class PqSign2Test {
         val liar = Stand(members = { listing ->
             JsonObject(listing + ("key_generation" to JsonPrimitive((listing.long("key_generation") ?: 0L) + 1)))
         })
-        a.setPqProtection(true)
         session(a, liar) { AccountSync.reconcileVaults(a.account, it) }
         assertEquals(listOf(names[0]), liar.posted())
     }
@@ -678,7 +653,6 @@ class PqSign2Test {
         needLab()
         val (a, vault, names) = sharedBeforePq(25)
         val liar = Stand(members = { listing -> eachMember(listing) { JsonObject(it - "signed") } })
-        a.setPqProtection(true)
         session(a, liar) { AccountSync.reconcileVaults(a.account, it) }
         assertEquals(listOf(names[0]), liar.posted())
         assertTrue(pqSignedBy(vault, names[0], a.account.keyset))
@@ -689,7 +663,6 @@ class PqSign2Test {
         needLab()
         val a = phone("k2a26")
         val b = phone("k2b26")
-        a.setPqProtection(true)
         val vault = a.createVault("Team")
         sync(a)
         a.share(vault, a.lookUp("k2b26"), AccountStore.ROLE_EDITOR)

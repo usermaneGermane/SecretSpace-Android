@@ -1,10 +1,12 @@
 # SecretSpace for Android
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 1.3: everything the PC app
+a password manager with its own sync server. **Version 5.0: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 1.3: [post-quantum seals on the change log](#new-in-13-post-quantum-seals-on-the-change-log);
+apps. New in 5.0: [post-quantum only](#secretspace-50-post-quantum-only), with
+the same version number as every other SecretSpace app and server; before that,
+in 1.3: [post-quantum seals on the change log](#new-in-13-post-quantum-seals-on-the-change-log);
 in 1.2: [post-quantum signatures on vault keys](#new-in-12-post-quantum-signatures-on-vault-keys);
 in 1.1: [post-quantum protection](#new-in-11-post-quantum-protection).**
 
@@ -41,6 +43,60 @@ on your own network. The iPhone app is a separate project.
 | 18. Post-quantum protection, step 1: the switch, hybrid vault keys, the Members marks, Upgrade to post-quantum | done (1.1.0) |
 | 19. Post-quantum signatures on vault keys (step 2a): ML-DSA-65 next to Ed25519, checked, back-filled | done (1.2.0) |
 | 20. Post-quantum seals on the change log (step 2b): one ML-DSA-65 seal per sync, the mark in Activity | done (1.3.0) |
+| 21. SecretSpace 5.0: post-quantum only, no switch, vaults upgrade themselves, fingerprint v2; one version for all apps | done (5.0.0) |
+
+## SecretSpace 5.0: post-quantum only
+
+The same as SecretSpace 5.0 on the PC, and it works together with it. From
+5.0 every SecretSpace app and server has the same version number: this app
+goes from 1.3 straight to **5.0.0**.
+
+Every vault key this app writes is now protected against quantum computers,
+with no switch to turn on. 5.0 needs **SecretSpace Server 5.0**, and the
+server takes nothing else; an older SecretSpace on another device has to be
+updated to 5.0 before it can sync with that server (it says so and changes
+nothing).
+
+- **Always on.** The 1.1 - 1.3 *Post-quantum protection* switch is gone:
+  *Settings → Post-quantum* is a status line. Your post-quantum keys are
+  published at the first sync with the server (or when the account is made
+  on it, or put on it), if they are not there yet. An account that had the
+  switch off still opens as it is.
+- **Only post-quantum wraps.** New vaults, sharing and **Change key** write
+  only the hybrid wrap (X25519 + ML-KEM-768), always signed twice (Ed25519 +
+  ML-DSA-65). Every change-log batch of yours gets its post-quantum seal at
+  the sync.
+- **Your vaults upgrade themselves.** A vault you own whose key is still
+  wrapped the classic way for someone gets a new, post-quantum key at your
+  sync by itself, once every member has post-quantum keys: the same as
+  **Change key**, and the sync summary names it (*New post-quantum key
+  for: …*). The *Upgrade to post-quantum* card in *Members* is gone.
+- **Signatures are required.** A vault key signed by someone whose
+  post-quantum keys this phone knows (you, once your keys are on the server,
+  or a contact whose keys it holds) must carry a valid post-quantum
+  signature, or it is refused. Keys from before that get theirs with their
+  signer's next sync, which adds it to every copy it signed.
+- **Activity.** A line is marked **· post-quantum** when its author's seal
+  checks it, **· not sealed yet** (muted, not an error) when its author has
+  post-quantum keys and the seal comes with their next sync, and
+  **· classic** when its author has no post-quantum keys on this phone
+  (**Check signatures** fetches them).
+- **Fingerprint v2.** The fingerprint now covers all four public keys
+  (X25519, Ed25519, ML-KEM-768, ML-DSA-65), in the same 6 × 4 digits, so
+  it reads differently from 1.x and 4.x. People you checked before stay
+  checked: their post-quantum keys were vouched for by the key you compared.
+  The fingerprint window says the number changed and suggests comparing once
+  more.
+- **Sharing** needs post-quantum keys: an account without them (an app
+  older than 5.0 that never published them) cannot be added until it has
+  updated to 5.0 and synced once.
+- **Straight from any older version.** A phone that goes from 1.x (or
+  earlier) straight to 5.0 works: it reads the classic wraps it has,
+  publishes its keys, signs its old keys post-quantum, seals its lines and
+  upgrades the vaults it owns.
+
+Not changed: the Secret Key and recovery phrase stay at 128 bits (about 64
+bits against a quantum search, the class of AES-128).
 
 ## New in 1.3: post-quantum seals on the change log
 
@@ -48,7 +104,8 @@ The same as SecretSpace 4.17 on the PC, and it works together with it.
 
 Every line of a vault's **Activity** is signed by the account that made it
 (Ed25519), so nobody can write a line under someone else's name. With
-**Post-quantum protection** on, your lines now also get a **seal**: at each
+**Post-quantum protection** on (in 5.0 always), your lines now also get a
+**seal**: at each
 sync, one **ML-DSA-65** signature over all of your lines that are not
 sealed yet (their ids and a hash of exactly what each line says).
 
@@ -69,7 +126,7 @@ The same as SecretSpace 4.16 on the PC, and it works together with it.
 
 Every copy of a vault key on the server carries its owner's signature, so a
 server cannot hand out a key of its own making. With **Post-quantum
-protection** on, that signature now comes twice: **Ed25519** as before and
+protection** on (in 5.0 always), that signature now comes twice: **Ed25519** as before and
 **ML-DSA-65** over the same thing, so it holds against a quantum forger too.
 
 - Written at new vaults, sharing and **Change key**, once your post-quantum
@@ -80,7 +137,8 @@ protection** on, that signature now comes twice: **Ed25519** as before and
   no new key.
 - A key whose post-quantum signature does not check out against the
   signer's checked post-quantum keys is **refused**, and nothing is changed.
-  A key with no post-quantum signature is taken on Ed25519 alone, as before.
+  A key with no post-quantum signature is taken on Ed25519 alone, as before
+  (in 5.0 only while its signer's post-quantum keys are not known here).
 
 ## New in 1.1: post-quantum protection
 
@@ -91,10 +149,11 @@ Until now that wrap used X25519 only, which a future quantum computer could
 break: someone who copies the server's store today could open those vault
 keys later. **Post-quantum protection** adds a second, quantum-safe layer.
 
-- **The switch.** *Settings → Post-quantum → **Post-quantum protection***,
-  **off** by default. Turn it on once every device of the account runs a
-  version that has it (this one, Windows 4.15 or newer): an older SecretSpace
-  cannot open a key wrapped the new way. Turning it on publishes the
+- **The switch** (1.1 - 1.3; gone in 5.0, where it is always on).
+  *Settings → Post-quantum → **Post-quantum protection***, **off** by
+  default. In those versions you turned it on once every device of the
+  account ran a version that has it (1.1, Windows 4.15 or newer): an older
+  SecretSpace cannot open a key wrapped the new way. Turning it on publishes the
   account's post-quantum public keys to the server, once (they cannot be
   replaced, like the signing key). It needs SecretSpace Server 2.6.0 (Linux)
   / 2.5.0 (Windows) or newer; with an older server it says so and stays off.
@@ -103,25 +162,27 @@ keys later. **Post-quantum protection** adds a second, quantum-safe layer.
   (hybrid): it stays secret as long as either holds. The post-quantum keys
   come from the account's keyset, so every device has the same ones and
   nothing new has to be kept. They are vouched for by the account's signing
-  key and by an **ML-DSA-65** signature, so your fingerprint does not change
-  and a server cannot swap them in: keys whose signatures do not check out
-  are ignored (the fingerprint check says so, and the vault key then goes the
-  classic way).
-- **When.** A new wrap is post-quantum when the server can keep it, the
-  member has published checked post-quantum keys (for you: your switch is
-  on) and the vault is in the current format; otherwise it is classic, as
-  before. Your new vaults, sharing and **Change key** all follow this.
+  key and by an **ML-DSA-65** signature, so your fingerprint did not change
+  (until 5.0, whose fingerprint v2 covers them) and a server cannot swap
+  them in: keys whose signatures do not check out are ignored (the
+  fingerprint check says so; in 1.x the vault key then went the classic way,
+  in 5.0 it is not shared).
+- **When** (1.1 - 1.3). A new wrap was post-quantum when the server could
+  keep it, the member had published checked post-quantum keys (for you: your
+  switch was on) and the vault was in the current format; otherwise it was
+  classic. In 5.0 every new wrap is post-quantum.
 - **Members** shows each member's copy as *post-quantum* or *classic*, as
   the server reports it (an older server does not: then only the copies this
   phone wrapped are marked).
 - **Upgrade to post-quantum.** A key that was already wrapped the classic
   way may already have been copied, so wrapping the same key again does not
   help. For a vault you own whose members all have post-quantum keys,
-  *Members* offers **Upgrade to post-quantum**: it is **Change key** — a new
-  key, the vault re-encrypted, every copy wrapped post-quantum. It is never
-  done by itself.
+  *Members* offered **Upgrade to post-quantum**: it is **Change key** — a new
+  key, the vault re-encrypted, every copy wrapped post-quantum. (In 5.0 your
+  sync does this by itself.)
 
-Older wraps keep working; nothing changes until you turn the switch on. The
+Older wraps keep working; in 1.1 - 1.3 nothing changed until you turned the
+switch on. The
 cryptography is BouncyCastle's ML-KEM (FIPS 203) and ML-DSA (FIPS 204), held
 to the PC's own test vectors byte for byte, and the PC's code opens what the
 phone wraps (see [How it is kept in step with the PC](#how-it-is-kept-in-step-with-the-pc)).
@@ -232,8 +293,8 @@ screen uses a colour of its own.
   away); **Sync when I unlock** (a full sync, off until you turn it on;
   questions wait for Sync. Whether you are still in each shared vault is
   checked at every unlock either way); **Change address or certificate** of the server (no sign-up
-  code); **Post-quantum protection** (off until you turn it on, see
-  [New in 1.1](#new-in-11-post-quantum-protection)); **Save kit** again; **Updates**: Check for a new version, and a
+  code); **Post-quantum protection** (a status line: always on from 5.0, see
+  [SecretSpace 5.0](#secretspace-50-post-quantum-only)); **Save kit** again; **Updates**: Check for a new version, and a
   check when the app starts (off until you turn it on). The check is one
   request to GitHub for this app's releases. A newer version shows
   **Download**, which opens its APK (only a file of this app's own GitHub
@@ -281,9 +342,8 @@ cryptography, sync), tested on a PC without a phone.
   forged key sets (which must be refused), and hybrid wraps the PC made
   (which must open here) or damaged (which must not). `check_on_pc.py` checks
   the phone's PQ keys, both signatures and hybrid wraps with the PC's code.
-  The lab test turns post-quantum on for PCs and the phone and checks, on the
-  server, which wraps are hybrid (1181 bytes) and which classic (93) after
-  sharing, Change key and Upgrade, and that the PCs open them.
+  The lab test checks, on the server, that the wraps the phone writes at
+  sharing and Change key are hybrid (1181 bytes), and that the PCs open them.
 - **Post-quantum signatures** (1.2): the PC's `pq_key_sigs` group is added
   as the PC holds it (the groups already in `vectors.json` stay byte for
   byte as they are): its ML-DSA signatures on vault keys must verify here,
@@ -299,6 +359,15 @@ cryptography, sync), tested on a PC without a phone.
   checks seals made on the phone with the PC's `changelog` code. The lab
   test (`PqSealsTest`) has PCs and the phone seal and sync the same vaults,
   each checking the other's seals.
+- **5.0, post-quantum only**: the PC's `fingerprint_v2` group is added at
+  the end of `vectors.json` (fixed keysets → fingerprint v2, the exact bytes
+  hashed, and the 4.x one), and `check_on_pc.py` checks the phone's
+  fingerprints with the PC's `own_fingerprint`. The lab test (`V5Test`)
+  runs against the 5.0 server: sign-up with the post-quantum keys, only
+  hybrid wraps, required signatures, the Activity marks, the automatic
+  upgrade, sharing refused without post-quantum keys, and a direct jump from
+  data as 4.14 / 1.x left it (the lab takes the server, the PCs and the
+  phone back to that).
 - `tools/lab_server.py` starts a real SecretSpace Server over HTTPS and fills
   it **with the PC app's own code**: an account with a personal vault, a
   second vault, and a vault another account shares with it. The Kotlin
@@ -334,14 +403,16 @@ open it once on a PC first.
 <!-- compatibility:start (the same text in all five repositories; tests/test_compatibility.py checks it) -->
 ## Compatibility
 
-The apps and the servers each have their own version numbers, and they do
-not line up: Windows 4.5 and Linux 2.4 are the same app. Versions in one row
-belong together, and each needs a server of the version shown **or newer**,
-for Windows or Linux alike.
+**From 5.0 every SecretSpace app and server has the same version number:**
+the same 5.x works together. Before 5.0 the apps and the servers each had
+their own numbers, and they did not line up: Windows 4.5 and Linux 2.4 are
+the same app. Versions in one row belong together, and each needs a server
+of the version shown **or newer**, for Windows or Linux alike.
 
 | Windows app | Linux app | Server | Worth knowing |
 |---|---|---|---|
-| 4.6 and newer | 2.5 and newer | 2.1.0 | keeps what a newer version added to your vaults, even if it does not know it |
+| 5.0 and newer | 5.0 and newer | 5.0.0 | **post-quantum only**: every device and the server on 5.0 |
+| 4.6 – 4.17 | 2.5 – 2.15 | 2.1.0 | keeps what a newer version added to your vaults, even if it does not know it |
 | 4.5 | 2.4 | 2.1.0 | the web address: update every device before you use it |
 | 4.4 | 2.3 | 2.1.0 | |
 | 4.3 | – | 2.1.0 | no Linux release |
@@ -349,12 +420,13 @@ for Windows or Linux alike.
 | 3.x | 1.x | 2.0.0 | the format before it; newer servers keep serving it |
 | 2.x | 0.x | any | one vault file per user; finished |
 
-The Android app has its own numbers too. It uses the same accounts as the
-Windows and Linux apps, side by side with them:
+Before 5.0 the Android app had its own numbers too. It uses the same
+accounts as the Windows and Linux apps, side by side with them:
 
 | Android app | Server | Worth knowing |
 |---|---|---|
-| 0.13 and newer | 2.1.0 | a removed member's copy is deleted right after unlock (from 0.13.3; before, at the next Sync) |
+| 5.0 and newer | 5.0.0 | post-quantum only, like every 5.0 app |
+| 0.13 – 1.3 | 2.1.0 | a removed member's copy is deleted right after unlock (from 0.13.3; before, at the next Sync) |
 | 0.1 – 0.12 | 2.1.0 | a removed member's copy stays, marked; from 0.3 an account can also live on the phone only |
 
 - **Update the server first**, then the apps.
@@ -385,7 +457,15 @@ Windows and Linux apps, side by side with them:
   app; the window then says the server is too old.
 - **HTTPS with one command** needs server 2.2.1, and apps 4.0.1 / 2.0.1 to
   keep their sync state when the address changes.
-- **Post-quantum protection** needs server 2.6.0 (Linux) / 2.5.0 (Windows)
+- **SecretSpace 5.0 is post-quantum only.** Server 5.0.0 refuses apps older
+  than 5.0 (they say so and change nothing), and 5.0 apps need server 5.0.0.
+  Update the server and every device together. Each device can go straight
+  to 5.0 from any 4.x / 2.x / Android / iPhone version: it publishes the
+  account's post-quantum keys, adds the signatures and seals, and an owner's
+  device gives every vault still protected the classic way a new key by
+  itself. Accounts must have post-quantum keys to receive a shared vault.
+  The iPhone app needs iOS 26 for every vault except the personal one.
+- **Post-quantum protection** (before 5.0) needed server 2.6.0 (Linux) / 2.5.0 (Windows)
   and Windows 4.15, Linux 2.13, Android 1.1 or iPhone 0.2.1 (iOS 26). Turn
   it on only when every device of the account has an app that has it: an
   older app cannot open a vault key wrapped post-quantum. Older servers keep

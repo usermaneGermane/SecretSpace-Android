@@ -54,15 +54,20 @@ open class AccountServer(url: String, private val caFile: String = "", private v
          * (DESIGN-PQC.md step 1: SecretSpace Server 2.6.0 Linux / 2.5.0 Windows).
          */
         const val FEATURE_PQ = "pq1"
-        const val PQ_TOO_OLD = "This server cannot keep post-quantum keys yet: it needs SecretSpace Server 2.6.0 " +
-            "(Linux) / 2.5.0 (Windows) or newer. Post-quantum protection stays off."
         /**
          * ... and of one that keeps an ML-DSA-65 signature (``key_sig_pq``) next to
          * each wrapped key's Ed25519 one, and takes a missing one afterwards
          * (POST /v2/vaults/{id}/key-sig-pq): DESIGN-PQC.md step 2a.
          */
         const val FEATURE_PQ2 = "pq2"
-        const val MIN_SERVER = "2.1.0"
+        /**
+         * ... and of SecretSpace Server 5.0, which takes only post-quantum wrapped
+         * keys, each with its ML-DSA signature (DESIGN-PQC.md §14). This version
+         * writes nothing else, so it needs that server ([MIN_SERVER]).
+         */
+        const val FEATURE_PQ_ONLY = "pq-only"
+        /** This version syncs with nothing older (the README's Compatibility table says the same; a test checks). */
+        const val MIN_SERVER = "5.0.0"
         const val CLIENT_HEADER = "X-SecretSpace-Client"
 
         fun quote(name: String): String = URLEncoder.encode(name, "UTF-8").replace("+", "%20")
@@ -170,7 +175,7 @@ open class AccountServer(url: String, private val caFile: String = "", private v
         )
         val apis = (health["api"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content?.toIntOrNull() }
             ?: listOf(1)
-        if (API_VERSION !in apis || FEATURE_FORMAT_2 !in features!!) throw SyncError(
+        if (API_VERSION !in apis || FEATURE_FORMAT_2 !in features!! || FEATURE_PQ_ONLY !in features!!) throw SyncError(
             "This server is too old for this SecretSpace: it needs SecretSpace Server $MIN_SERVER or newer. " +
                 "Update the server, then sync again. Nothing was changed.",
         )

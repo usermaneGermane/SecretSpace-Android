@@ -31,7 +31,7 @@ class NewAccount private constructor(
 ) {
     /** Made once, so that trying again after a failure is the same account. */
     private val vaultId: ByteArray = ac.newVaultId()
-    val fingerprint: String = ac.accountFingerprint(ac.publicKeyOf(keyset), ac.signingKeyOf(keyset))
+    val fingerprint: String = ac.ownFingerprint(keyset)
 
     companion object {
         /** The words the user types back from the paper copy (dialogs.CHECK_WORDS). */
@@ -92,6 +92,12 @@ class NewAccount private constructor(
             val account = write(store, pw, JsonObject(mapOf(
                 "url" to JsonPrimitive(server.url), "ca_file" to JsonPrimitive(caFile))))
             password = null
+            // Made with its post-quantum keys (5.0); an earlier try's account without them gets them now.
+            try {
+                AccountSync.publishPqKeys(account, server)
+            } catch (e: SyncError) {
+                // the next sync publishes them
+            }
             return account
         } finally {
             server.logout()
@@ -107,7 +113,8 @@ class NewAccount private constructor(
         "signing_key" to JsonPrimitive(ac.b64(ac.signingKeyOf(keyset))),
         "recovery_proof" to JsonPrimitive(ac.b64(ac.recoveryProof(keyset))),
         "personal_vault" to JsonPrimitive(vaultId.toHex()),
-    )))
+        // The four post-quantum fields: a 5.0 server requires them.
+    ) + ac.signPqKeys(keyset, username).mapValues { JsonPrimitive(it.value) }))
 
     /**
      * Write the account on this phone only, with an empty personal vault

@@ -62,7 +62,9 @@ class SignInTest {
         assertEquals("bob", account.vaultRecord(names["From Bob"]!!)["key_signer"]!!.jsonPrimitive.content)
         val bob = assertNotNull(account.contact("bob"))
         assertFalse(bob.verified)                       // seen, not compared by the user
-        assertEquals(s("bob_fingerprint"), AccountCrypto.accountFingerprint(bob.publicKey, bob.signingKey))
+        // 5.0: fingerprint v2, over his PQ keys too (taken with the vault key, checked by his signing key)
+        assertEquals(s("bob_fingerprint"), AccountCrypto.accountFingerprint(bob.publicKey, bob.signingKey,
+            bob.mlkemPublic, bob.mldsaPublic))
         for (id in account.vaultIds()) assertTrue(account.vaultFile(id).basePath.exists())
 
         // Next time the password alone opens it: the Secret Key is kept here.

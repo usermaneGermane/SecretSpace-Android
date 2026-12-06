@@ -22,6 +22,16 @@ class OpenAccount(val account: Account) {
     companion object {
         /** As many lines of a vault's change log as the PC's Activity shows. */
         const val ACTIVITY_SHOWN = 200
+
+        /**
+         * The post-quantum state of an Activity line (SecretSpace 5.0,
+         * DESIGN-PQC.md §14 item 4): sealed by a valid seal of its author; its
+         * author has known PQ keys but no valid seal covers it yet (a muted
+         * note, never BAD); its author has no PQ keys known here.
+         */
+        const val PQ_SEALED = "sealed"
+        const val PQ_NOT_SEALED = "not sealed yet"
+        const val PQ_CLASSIC = "classic"
     }
 
     val data = linkedMapOf<String, Obj>()
@@ -213,22 +223,26 @@ class OpenAccount(val account: Account) {
         }
     }
 
-    /** The members, and whether to offer "Upgrade to post-quantum" (decision D2), in one session (sharing_ui._listing). */
-    fun membersAndUpgrade(vaultId: String): Pair<List<AccountSync.Member>, Boolean> = AccountSync.sharing(account) {
-        AccountSync.listMembers(account, it, vaultId) to AccountSync.pqUpgradeOffered(account, it, vaultId)
+    // ------------------------------------------------------------------ post-quantum (DESIGN-PQC.md §14: always on)
+    /**
+     * The status line under Settings -> Post-quantum protection (the PC's
+     * dialogs.pq_hint). Always on from SecretSpace 5.0 (§14 item 1): no switch
+     * any more.
+     */
+    fun pqHint(): String = when {
+        account.server == null -> "Always on. Your post-quantum keys are published when this account goes on a server."
+        account.pqPublished -> "Always on. Your post-quantum keys are on the server; vault keys are wrapped with " +
+            "X25519 + ML-KEM-768 and signed with Ed25519 + ML-DSA-65."
+        else -> "Always on. Your post-quantum keys are published at the next sync."
     }
 
-    // ------------------------------------------------------------------ post-quantum protection (DESIGN-PQC.md, D1)
-    /** Settings -> Post-quantum protection: "off", "stored" (no server) or "published"; a server without pq1 throws. */
-    fun setPqProtection(on: Boolean): String = AccountSync.setPqProtection(account, on)
-
-    /** The line under Settings -> Post-quantum protection (the PC's dialogs.pq_hint). */
-    fun pqHint(): String = when {
-        !account.pqEnabled -> "Off. Turn it on once every device of this account is updated: an older SecretSpace " +
-            "cannot open vault keys protected this way."
-        account.server == null -> "On. Your keys are published when this account goes on a server."
-        account.pqPublished -> "On. New vault keys are protected against quantum computers."
-        else -> "On. Your keys are published at the next sync."
+    /** The fingerprint dialog's word on SecretSpace 5.0's fingerprint v2 (sharing_ui.fingerprint_note). */
+    fun fingerprintNote(keys: AccountSync.ContactKeys): String {
+        val who = keys.username
+        return if (keys.fingerprintV2) "The fingerprint changed in SecretSpace 5.0: it now covers $who's post-quantum " +
+            "keys too. If you compared an earlier one, compare once more."
+        else "$who has no post-quantum keys yet, so this is the fingerprint of SecretSpace 4. It changes once they " +
+            "update to 5.0."
     }
 
     // ------------------------------------------------------------------ import and export (the PC's dialogs)
@@ -264,10 +278,14 @@ class OpenAccount(val account: Account) {
     // ------------------------------------------------------------------ activity (the PC's Activity window)
     /**
      * One line of Activity. ``state``: Changelog.OK / BAD / UNKNOWN (Ed25519,
-     * which alone decides); ``pq``: a post-quantum seal by the line's author
-     * checks it too (Changelog.pqChecked; DESIGN-PQC.md §13).
+     * which alone decides OK / BAD); ``pq``: [PQ_SEALED] (a post-quantum seal
+     * by the line's author checks it, Changelog.pqChecked), [PQ_NOT_SEALED]
+     * (the author has known PQ keys, and no valid seal of theirs covers the
+     * line yet: their next sync seals it) or [PQ_CLASSIC] (no PQ keys known
+     * for the author).
      */
-    class ActivityRow(val at: String, val by: String, val what: String, val state: String, val pq: Boolean = false)
+    class ActivityRow(val at: String, val by: String, val what: String, val state: String,
+                      val pq: String = PQ_CLASSIC)
 
     /** The vault's change log, newest first (the last 200), each line's signature checked (sharing_ui.activity_rows). */
     fun activity(vaultId: String): List<ActivityRow> {
@@ -276,8 +294,12 @@ class OpenAccount(val account: Account) {
         val keys = mutableMapOf<String, ByteArray?>()
         return Changelog.linesOf(data[vaultId]).takeLast(ACTIVITY_SHOWN).reversed().map { line ->
             val by = Py.text(line, "by")
-            val pq = seals.isNotEmpty() &&
-                Changelog.pqChecked(line, seals, hex, keys.getOrPut(by) { account.mldsaKeyFor(by) })
+            val mldsa = keys.getOrPut(by) { account.mldsaKeyFor(by) }
+            val pq = when {
+                mldsa == null -> PQ_CLASSIC
+                seals.isNotEmpty() && Changelog.pqChecked(line, seals, hex, mldsa) -> PQ_SEALED
+                else -> PQ_NOT_SEALED
+            }
             ActivityRow(Py.text(line, "at"), by, Changelog.describe(line),
                 Changelog.check(line, hex, account.signingKeyFor(by)), pq)
         }
@@ -418,6 +440,8 @@ class OpenAccount(val account: Account) {
         val tooNew = mutableListOf<String>()
         val leftForLater = mutableListOf<String>()
         var vaultList: AccountSync.VaultChanges? = null
+        /** The vaults that got a new, post-quantum key by themselves (owner decision U). */
+        val upgraded = mutableListOf<String>()
     }
 
     /**
@@ -443,10 +467,35 @@ class OpenAccount(val account: Account) {
                 val id = queue.removeFirstOrNull() ?: break
                 syncOne(server, id, decide, report, retry = true)
             }
+            upgrade(server, report)
         } finally {
             server.logout()
         }
         return report
+    }
+
+    /**
+     * Owner decision U (SecretSpace 5.0): the vaults this account owns whose
+     * key is not post-quantum for every member yet get a new one by
+     * themselves, once every member has post-quantum keys
+     * (AccountSync.upgradeVaults). Once per sync, after everything else; the
+     * sync summary says which (the PC's account_sync_ui._upgrade_step).
+     */
+    private fun upgrade(server: AccountServer, report: SyncReport) {
+        val waiting = account.vaultIds().filter {
+            it != account.personalId && it in data && account.vaultRole(it) == AccountStore.ROLE_OWNER &&
+                account.vaultRecord(it).flag("on_server") && !account.vaultRecord(it).flag("gone_from_server")
+        }
+        if (waiting.isEmpty()) return
+        val done = try {
+            AccountSync.upgradeVaults(account, server, waiting.associateWith { data.getValue(it) })
+        } catch (e: SyncError) {
+            return                                      // never stops a sync; the next one tries again
+        }
+        for ((id, merged) in done) {
+            data[id] = merged
+            report.upgraded += account.vaultFile(id).name
+        }
     }
 
     private fun syncOne(server: AccountServer, id: String, decide: (String, Merge.Result) -> Map<String, String>?,
