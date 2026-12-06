@@ -25,15 +25,16 @@ import secretspace.core.AccountCrypto as ac
 
 /**
  * Post-quantum protection, step 1, end to end (the PC's tests/test_pq.py,
- * parts D to F): the switch and publishing, contacts' PQ keys, which wraps
- * are written, the Members marks and "Upgrade to post-quantum" -- against
- * the real server (tools/lab_server.py), with PCs running the PC's own code
- * opening what the phone wrapped. Every test makes its own accounts: PQ
- * keys, once on a server, stay there.
+ * parts D to F, as SecretSpace 5.0 has them: always on, no switch):
+ * publishing, contacts' PQ keys, only hybrid wraps written, the Members
+ * marks -- against the real server (tools/lab_server.py), with PCs running
+ * the PC's own code opening what the phone wrapped. Every test makes its
+ * own accounts: PQ keys, once on a server, stay there.
  *
- * An older server is stood in for by an [AccountServer] that hides "pq1"
- * from /health, or the "wrap" field from /members (the PC's tests
- * monkeypatch the same two answers).
+ * A server that lies or leaves the "wrap" field out of /members is stood in
+ * for by an [AccountServer] that rewrites those answers (the PC's tests
+ * monkeypatch the same); an account without PQ keys by the lab dropping
+ * them from the server's record (drop_pq_keys).
  */
 class PqSyncTest {
     private val labFile = System.getenv("SECRETSPACE_LAB")?.takeIf { it.isNotEmpty() }
@@ -67,10 +68,12 @@ class PqSyncTest {
         return OpenAccount(signed.account).also { it.load() }
     }
 
-    /** An account on a PC only. */
+    /** An account on a PC only; without [pq] the server holds no PQ keys for it (an app before 5.0 never published them). */
     private fun pcAccount(who: String, pq: Boolean = false): Obj {
         pc("new_account", mapOf("who" to who))
-        return if (pq) pc("pq_on", mapOf("who" to who)) else emptyMap<String, Any?>().toMutableMap()
+        if (pq) return pc("pq_on", mapOf("who" to who))
+        pc("drop_pq_keys", mapOf("who" to who))
+        return emptyMap<String, Any?>().toMutableMap()
     }
 
     private fun sync(open: OpenAccount) = open.sync { _, result -> fail("no conflicts expected: ${result.conflicts}") }
@@ -83,20 +86,11 @@ class PqSyncTest {
             s.logout()
         }
     }
-
-    /** An older server, or one that lies: [hidePq] drops "pq1", [members] / [keys] rewrite those answers. */
+    /** A server that lies: [members] / [keys] rewrite those answers (the PC's tests monkeypatch the same). */
     private inner class Stand(
-        val hidePq: Boolean = false,
         val members: ((JsonObject) -> JsonObject)? = null,
         val keys: ((JsonObject) -> JsonObject)? = null,
     ) : AccountServer(url, ca) {
-        override fun health(): JsonObject {
-            val found = super.health()
-            if (!hidePq) return found
-            return JsonObject(found + ("features" to JsonArray((found["features"] as JsonArray)
-                .filter { it.jsonPrimitive.content != FEATURE_PQ })))
-        }
-
         override fun members(vaultId: String): JsonObject = super.members(vaultId).let { members?.invoke(it) ?: it }
         override fun publicKeys(username: String): JsonObject = super.publicKeys(username).let { keys?.invoke(it) ?: it }
     }
@@ -111,15 +105,23 @@ class PqSyncTest {
         }
 
     private val PQ = 3 to 1181
-    private val CLASSIC = 2 to 93
 
     private fun marks(open: OpenAccount, vaultId: String, server: AccountServer? = null) =
         session(open, server) { AccountSync.listMembers(open.account, it, vaultId) }.associate { it.username to it.wrap }
 
-    private fun offered(open: OpenAccount, vaultId: String, server: AccountServer? = null) =
-        session(open, server) { AccountSync.pqUpgradeOffered(open.account, it, vaultId) }
+    private fun due(open: OpenAccount, vaultId: String, server: AccountServer? = null) =
+        session(open, server) { AccountSync.pqUpgradeDue(open.account, it, vaultId) }
 
     private fun me(open: OpenAccount) = session(open) { it.me() }
+
+    private fun generation(vaultId: String): Long =
+        (Py.asObj(pc("members_get", mapOf("vault" to vaultId))["members"])!!["key_generation"] as? Number)?.toLong() ?: 0L
+
+    /** This phone forgets [who]'s PQ keys (as one that met them before they had any), keeping the rest. */
+    private fun forgetPqKeys(open: OpenAccount, who: String) {
+        val seen = open.account.contact(who)!!
+        open.account.rememberContact(who, seen.publicKey, seen.signingKey, seen.verified)
+    }
 
     @Suppress("UNCHECKED_CAST")
     private fun pcSites(who: String, vault: String): List<Any?> {
@@ -136,26 +138,15 @@ class PqSyncTest {
         return team
     }
 
-    // ===================================================================== D. the switch, publishing, contacts
-    @Test fun theSwitchIsOffByDefaultAndNothingIsPublished() {
-        needLab()
-        val a = phone("pqa1")
-        assertFalse(a.account.pqEnabled)
-        assertFalse(a.account.pqReady)
-        assertTrue(a.pqHint().startsWith("Off."))
-        sync(a)
-        assertEquals("", me(a).text("mlkem_public"))
-        assertFalse(a.account.pqPublished)
-    }
-
-    @Test fun turningItOnPublishesOnce() {
+    // ===================================================================== D. publishing, contacts (5.0: always on)
+    @Test fun theKeysArePublishedWithTheSignUpAndNeverAgain() {
         needLab()
         val a = phone("pqa2")
-        assertEquals("published", a.setPqProtection(true))
-        assertTrue(a.account.pqEnabled && a.account.pqPublished && a.account.pqReady)
+        assertTrue(a.account.pqEnabled && a.account.pqPublished && a.account.pqReady && a.account.pqKeysSeen)
         assertEquals(ac.b64(ac.mlkemPublicOf(a.account.keyset)), me(a).text("mlkem_public"))
         assertEquals(ac.b64(ac.mldsaPublicOf(a.account.keyset)), me(a).text("mldsa_public"))
-        assertEquals("On. New vault keys are protected against quantum computers.", a.pqHint())
+        assertEquals("Always on. Your post-quantum keys are on the server; vault keys are wrapped with X25519 + " +
+            "ML-KEM-768 and signed with Ed25519 + ML-DSA-65.", a.pqHint())
         var puts = 0
         repeat(2) {
             val counting = object : AccountServer(url, ca) {
@@ -169,37 +160,6 @@ class PqSyncTest {
         assertEquals(0, puts, "the server has them: not again")
         // ... and the server refuses other keys for the account
         assertFailsWith<SyncError> { session(a) { it.putPqKeys(ac.signPqKeys(ac.newKeyset(), "pqa2")) } }
-        // Turning it off only stops new hybrid wraps to oneself; the keys stay.
-        assertEquals("off", a.setPqProtection(false))
-        assertFalse(a.account.pqReady)
-        assertTrue(a.account.pqPublished)
-        assertTrue(a.pqHint().startsWith("Off."))
-    }
-
-    @Test fun aServerWithoutPq1KeepsTheSwitchOff() {
-        needLab()
-        val a = phone("pqa3")
-        val e = assertFailsWith<SyncError> { AccountSync.setPqProtection(a.account, true, Stand(hidePq = true)) }
-        assertContains(e.message!!, "post-quantum")
-        assertEquals(AccountServer.PQ_TOO_OLD, e.message)
-        assertFalse(a.account.pqEnabled)
-        assertEquals("", me(a).text("mlkem_public"))
-        // and a sync with such a server publishes nothing either
-        a.account.setPqEnabled(true)
-        session(a, Stand(hidePq = true)) { AccountSync.reconcileVaults(a.account, it) }
-        assertEquals("", me(a).text("mlkem_public"))
-        assertFalse(a.account.pqReady)
-    }
-
-    @Test fun theSwitchOnPublishesAtTheNextSyncWhenSetOffline() {
-        needLab()
-        val a = phone("pqa4")
-        a.account.setPqEnabled(true)                    // e.g. turned on, then a sync
-        assertFalse(a.account.pqPublished)
-        assertEquals("On. Your keys are published at the next sync.", a.pqHint())
-        sync(a)
-        assertTrue(a.account.pqPublished)
-        assertEquals(ac.b64(ac.mlkemPublicOf(a.account.keyset)), me(a).text("mlkem_public"))
     }
 
     @Test fun aContactsPqKeysAreCheckedAndRemembered() {
@@ -211,11 +171,13 @@ class PqSyncTest {
         assertEquals(bob["mlkem_public"], keys.mlkemPublic?.let { ac.b64(it) })
         assertEquals(bob["mldsa_public"], keys.mldsaPublic?.let { ac.b64(it) })
         assertEquals("", keys.pqWarning)
+        assertTrue(keys.fingerprintV2)
         a.trust(keys)
         assertEquals(bob["mlkem_public"], a.account.contact("pqb5")!!.mlkemPublic?.let { ac.b64(it) })
         val plain = a.lookUp("pqc5")
         assertNull(plain.mlkemPublic)
         assertEquals("", plain.pqWarning)
+        assertFalse(plain.fingerprintV2)
     }
 
     @Test fun aForgedPqSignatureMeansNoPqKeys() {
@@ -233,6 +195,8 @@ class PqSyncTest {
             val sig = ac.unb64(reply.text("pq_sig_mldsa"), "x").also { it[100] = (it[100].toInt() xor 1).toByte() }
             JsonObject(reply + ("pq_sig_mldsa" to JsonPrimitive(ac.b64(sig))))
         })
+        val vault = a.createVault("Team")
+        sync(a)
         for (liar in listOf(swapped, broken)) {
             val keys = session(a, liar) { AccountSync.lookupContact(a.account, it, "pqb6") }
             assertNull(keys.mlkemPublic)
@@ -240,6 +204,11 @@ class PqSyncTest {
             assertContains(keys.pqWarning, "do not check out")
             AccountSync.trustContact(a.account, keys, true)
             assertNull(a.account.contact("pqb6")!!.mlkemPublic)
+            // ... and 5.0 does not share with keys like that
+            val e = assertFailsWith<SyncError> {
+                session(a, liar) { AccountSync.shareVault(a.account, it, vault, keys, AccountStore.ROLE_EDITOR) }
+            }
+            assertContains(e.message!!, "no post-quantum keys")
         }
         // the honest answer is taken
         assertNotNull(a.lookUp("pqb6").mlkemPublic)
@@ -260,15 +229,15 @@ class PqSyncTest {
         assertFalse(again.verified)
     }
 
-    /** A contact first seen without PQ keys who turns them on later: a Change key remembers them, still checked. */
+    /** A contact first seen without PQ keys who has them later: a Change key remembers them, still checked. */
     @Test fun aKnownContactsNewPqKeysAreNotedNotAChange() {
         needLab()
         val a = phone("pqa8n")
-        pcAccount("pqb8n")
+        pcAccount("pqb8n", pq = true)
         val vault = team(a, "pqb8n")
+        forgetPqKeys(a, "pqb8n")                         // as a phone that met bob before he had PQ keys
         assertNull(a.account.contact("pqb8n")!!.mlkemPublic)
         assertTrue(a.account.contact("pqb8n")!!.verified)
-        pc("pq_on", mapOf("who" to "pqb8n"))
         assertEquals("known", a.lookUp("pqb8n").status, "some where there were none is not a change")
         a.changeKey(vault)
         val seen = a.account.contact("pqb8n")!!
@@ -276,124 +245,81 @@ class PqSyncTest {
         assertTrue(seen.verified, "noting the PQ keys keeps the compared fingerprint")
     }
 
-    // ===================================================================== E. which wraps are written
-    @Test fun ownVaultsAreHybridOnlyWhenTheSwitchIsOn() {
+    // ===================================================================== E. only hybrid wraps are written (5.0)
+    @Test fun ownVaultsAreHybrid() {
         needLab()
         val a = phone("pqa8")
-        val classic = a.createVault("Before")
-        sync(a)
-        assertEquals(CLASSIC, wraps(classic)["pqa8"])
-        a.setPqProtection(true)
-        val made = a.createVault("After")
+        val made = a.createVault("Box")
         assertEquals("pq", ac.wrapKind(a.account.vaultRecord(made).text("wrapped_key")!!))
         sync(a)
         assertEquals(PQ, wraps(made)["pqa8"])
-        assertEquals("classic", ac.wrapKind(a.account.vaultRecord(classic).text("wrapped_key")!!))
-        // both still open and sync -- and the account's PC opens the vault the phone wrapped post-quantum
-        a.add(classic, "Site 1", "me", "s1")
-        a.add(made, "Site 2", "me", "s2")
+        // it syncs -- and the account's PC opens the vault the phone wrapped post-quantum
+        a.add(made, "Site", "me", "s1")
         sync(a)
-        assertEquals(listOf("Site 1"), pcSites("pqa8", "Before"))
-        assertEquals(listOf("Site 2"), pcSites("pqa8", "After"))
-        assertEquals("pq", pc("wrap_kind_held", mapOf("who" to "pqa8", "name" to "After"))["kind"])
+        assertEquals(listOf("Site"), pcSites("pqa8", "Box"))
+        assertEquals("pq", pc("wrap_kind_held", mapOf("who" to "pqa8", "name" to "Box"))["kind"])
     }
 
-    @Test fun aVaultMadeHereGoesClassicToAServerWithoutPq1() {
+    /** A vault made by an older SecretSpace on this phone and never synced: its key never left, so it goes up hybrid. */
+    @Test fun aVaultMadeHereWithAClassicKeyGoesUpHybrid() {
         needLab()
         val a = phone("pqa9")
-        a.setPqProtection(true)
         val made = a.createVault("Box")
-        assertEquals("pq", ac.wrapKind(a.account.vaultRecord(made).text("wrapped_key")!!))
-        session(a, Stand(hidePq = true)) { AccountSync.reconcileVaults(a.account, it) }
-        assertEquals(CLASSIC, wraps(made)["pqa9"])
+        val file = a.account.vaultFile(made)
+        a.account.markVault(made, "wrapped_key" to JsonPrimitive(a.account.wrapForSelf(file.vaultKey, file.id, false)))
         assertEquals("classic", ac.wrapKind(a.account.vaultRecord(made).text("wrapped_key")!!))
+        sync(a)
+        assertEquals(PQ, wraps(made)["pqa9"])
+        assertEquals("pq", ac.wrapKind(a.account.vaultRecord(made).text("wrapped_key")!!))
         assertEquals(emptyList(), Entries.accountsOf(a.account.vaultFile(made).load()))
     }
 
-    @Test fun shareWritesHybridToAPqContactAndClassicToOthers() {
+    @Test fun shareWritesHybridAndRefusesAnAccountWithoutPqKeys() {
         needLab()
         val a = phone("pqa10")
         pcAccount("pqb10", pq = true)
         pcAccount("pqc10")
-        val vault = team(a, "pqb10", "pqc10")
+        val vault = team(a, "pqb10")
+        val e = assertFailsWith<SyncError> { a.share(vault, a.lookUp("pqc10"), AccountStore.ROLE_EDITOR) }
+        assertContains(e.message!!, "has no post-quantum keys yet")
+        assertEquals(AccountSync.noPqKeys("pqc10"), e.message)
         val w = wraps(vault)
+        assertEquals(setOf("pqa10", "pqb10"), w.keys)
         assertEquals(PQ, w["pqb10"])
-        assertEquals(CLASSIC, w["pqc10"])
-        assertEquals(CLASSIC, w["pqa10"])                   // the phone's own switch is off
+        assertEquals(PQ, w["pqa10"])
         assertEquals(listOf("Router"), pcSites("pqb10", "Team"))
-        assertEquals(listOf("Router"), pcSites("pqc10", "Team"))
         assertEquals("pq", pc("wrap_kind_held", mapOf("who" to "pqb10", "name" to "Team"))["kind"])
-        assertEquals(mapOf("pqa10" to "classic", "pqb10" to "pq", "pqc10" to "classic"), marks(a, vault))
+        assertEquals(mapOf("pqa10" to "pq", "pqb10" to "pq"), marks(a, vault))
     }
 
-    @Test fun aServerWithoutPq1GetsClassicWraps() {
-        needLab()
-        val a = phone("pqa11")
-        pcAccount("pqb11", pq = true)
-        val vault = a.createVault("Team")
-        sync(a)
-        val keys = a.lookUp("pqb11")
-        assertNotNull(keys.mlkemPublic)
-        session(a, Stand(hidePq = true)) { AccountSync.shareVault(a.account, it, vault, keys, AccountStore.ROLE_EDITOR) }
-        assertEquals(CLASSIC, wraps(vault)["pqb11"])
-    }
-
-    @Test fun upgradeIsOfferedOnlyWhenEveryoneIsReadyAndRotatesHybrid() {
+    @Test fun changeKeyWritesHybridForEveryone() {
         needLab()
         val a = phone("pqa12")
-        pcAccount("pqb12")
+        pcAccount("pqb12", pq = true)
         val vault = team(a, "pqb12")
-        assertFalse(a.membersAndUpgrade(vault).second, "nobody has PQ keys")
-        a.setPqProtection(true)
-        assertFalse(offered(a, vault), "bob has none")
-        // bob's own vault, shared with the phone's account as an editor while its wraps are still classic
-        pc("make_vault", mapOf("who" to "pqb12", "name" to "Bob's", "site" to "Locker", "password" to "l0ck"))
-        pc("share", mapOf("who" to "pqb12", "name" to "Bob's", "to" to "pqa12", "role" to AccountStore.ROLE_EDITOR))
-        sync(a)
-        pc("pq_on", mapOf("who" to "pqb12"))
-        assertTrue(offered(a, vault))
-        assertTrue(a.membersAndUpgrade(vault).second)
-        assertFalse(offered(a, a.account.personalId), "never the personal vault")
-        a.account.setPqEnabled(false)
-        assertFalse(offered(a, vault), "not once the phone's switch is off")
-        a.account.setPqEnabled(true)
-        assertFalse(offered(a, vault, Stand(hidePq = true)), "not with a server without pq1")
-        // Not for an editor: in bob's vault everyone has PQ keys and bob's own copy is still classic (the phone's
-        // is hybrid: its switch was on when bob shared) -- only bob may upgrade it
-        val bobs = a.vaults().single { it.name == "Bob's" }.id
-        assertEquals(mapOf("pqa12" to "pq", "pqb12" to "classic"), marks(a, bobs))
-        assertFalse(offered(a, bobs))
-        // Old classic wraps still open meanwhile.
-        assertEquals("classic", ac.wrapKind(a.account.vaultRecord(vault).text("wrapped_key")!!))
         a.add(vault, "Printer", "me", "pr1nt")
         sync(a)
-        // Pressing it is Change key, which now writes hybrid wraps for everyone.
         a.changeKey(vault)
         assertEquals(mapOf("pqa12" to PQ, "pqb12" to PQ), wraps(vault))
-        assertFalse(offered(a, vault))
+        assertFalse(due(a, vault))
         assertEquals(listOf("Printer", "Router"), pcSites("pqb12", "Team").map { it as String }.sorted())
         assertEquals("pq", pc("wrap_kind_held", mapOf("who" to "pqb12", "name" to "Team"))["kind"])
-        // after the upgrade every member shows pq, by the server's word alone
         a.account.markVault(vault, "wrap_kinds" to JsonObject(emptyMap()))
         assertEquals(mapOf("pqa12" to "pq", "pqb12" to "pq"), marks(a, vault))
-        // and the phone's own copy opens with the new key
         assertEquals(setOf("Printer", "Router"), Entries.accountsOf(a.account.vaultFile(vault).load()).map { it["site"] }.toSet())
     }
 
-    @Test fun rotateStaysClassicForAMemberWithoutPqKeys() {
+    @Test fun changeKeyStopsForAMemberWithoutPqKeys() {
         needLab()
         val a = phone("pqa13")
-        pcAccount("pqb13")
-        pcAccount("pqc13")
-        a.setPqProtection(true)
-        val vault = team(a, "pqb13", "pqc13")
-        pc("pq_on", mapOf("who" to "pqb13"))
-        assertFalse(offered(a, vault), "carol has no PQ keys")
-        a.changeKey(vault)
-        val w = wraps(vault)
-        assertEquals(listOf(PQ, PQ, CLASSIC), listOf(w["pqa13"], w["pqb13"], w["pqc13"]))
-        assertEquals(listOf("Router"), pcSites("pqc13", "Team"))
-        assertEquals(listOf("Router"), pcSites("pqb13", "Team"))
+        pcAccount("pqb13", pq = true)
+        val vault = team(a, "pqb13")
+        pc("drop_pq_keys", mapOf("who" to "pqb13"))
+        forgetPqKeys(a, "pqb13")
+        val before = generation(vault)
+        val e = assertFailsWith<SyncError> { a.changeKey(vault) }
+        assertContains(e.message!!, "has no post-quantum keys yet")
+        assertEquals(before, generation(vault))
     }
 
     // ===================================================================== F. the server's "wrap" per member, and without it
@@ -401,69 +327,60 @@ class PqSyncTest {
         needLab()
         val a = phone("pqa14")
         pcAccount("pqb14", pq = true)
-        pcAccount("pqc14")
-        a.setPqProtection(true)
-        val vault = team(a, "pqb14", "pqc14")
-        a.changeKey(vault)                                   // the phone + bob hybrid, carol classic
+        val vault = team(a, "pqb14")
         a.account.markVault(vault, "wrap_kinds" to JsonObject(emptyMap()))   // forget what this phone wrote
-        assertEquals(mapOf("pqa14" to "pq", "pqb14" to "pq", "pqc14" to "classic"), marks(a, vault))
+        assertEquals(mapOf("pqa14" to "pq", "pqb14" to "pq"), marks(a, vault))
+        assertFalse(due(a, vault))
     }
 
     @Test fun theServerFieldWinsOverWhatThisPhoneRemembers() {
         needLab()
         val a = phone("pqa15")
-        pcAccount("pqb15")
-        a.setPqProtection(true)
+        pcAccount("pqb15", pq = true)
         val vault = team(a, "pqb15")
-        pc("pq_on", mapOf("who" to "pqb15"))
-        // A stale local note says bob is pq; the server says classic.
-        a.account.markVault(vault, "wrap_kinds" to JsonObject(mapOf("pqb15" to JsonPrimitive("pq"))))
-        assertEquals("classic", marks(a, vault)["pqb15"])
-        assertTrue(offered(a, vault))
+        // A stale local note says bob is classic; the server says pq.
+        a.account.markVault(vault, "wrap_kinds" to JsonObject(mapOf("pqb15" to JsonPrimitive("classic"))))
+        assertEquals("pq", marks(a, vault)["pqb15"])
+        assertFalse(due(a, vault))
     }
 
     @Test fun withoutTheFieldOnlyThisPhonesKnowledgeCounts() {
         needLab()
         val a = phone("pqa16")
         pcAccount("pqb16", pq = true)
-        a.setPqProtection(true)
         val vault = team(a, "pqb16")
-        a.changeKey(vault)
         val old = Stand(members = { listing -> eachMember(listing) { JsonObject(it - "wrap") } })
         assertEquals(mapOf("pqa16" to "pq", "pqb16" to "pq"), marks(a, vault, old))   // wrote them
-        assertFalse(offered(a, vault, old))
+        assertFalse(due(a, vault, old))
         a.account.markVault(vault, "wrap_kinds" to JsonObject(emptyMap()))
         assertEquals(mapOf("pqa16" to "pq", "pqb16" to ""), marks(a, vault, old))     // unknown
-        assertTrue(offered(a, vault, old), "unknown counts as not pq")
+        assertTrue(due(a, vault, old), "unknown counts as not pq")
     }
 
     @Test fun anEmptyServerWrapIsUnknownNotThisPhonesGuess() {
         needLab()
         val a = phone("pqa17")
         pcAccount("pqb17", pq = true)
-        a.setPqProtection(true)
         val vault = team(a, "pqb17")
-        a.changeKey(vault)
         assertEquals("pq", a.account.vaultRecord(vault)["wrap_kinds"]!!.jsonObject.text("pqb17"))
         val blank = Stand(members = { listing ->
             eachMember(listing) { if (it.text("username") == "pqb17") JsonObject(it + ("wrap" to JsonPrimitive(""))) else it }
         })
         assertEquals("", marks(a, vault, blank)["pqb17"])
-        assertTrue(offered(a, vault, blank))
+        assertTrue(due(a, vault, blank))
     }
 
     /** Another server (not the same one at a new address) forgets what the old one had (accounts.set_server). */
     @Test fun anotherServerForgetsThatItHadTheKeys() {
         needLab()
         val a = phone("pqa18")
-        a.setPqProtection(true)
         val vault = team(a)
-        assertTrue(a.account.pqPublished)
+        assertTrue(a.account.pqPublished && a.account.pqKeysSeen)
         assertNotNull(a.account.vaultRecord(vault)["wrap_kinds"])
         a.account.setServer("https://127.0.0.1:1", ca)
         assertFalse(a.account.pqPublished)
-        assertFalse(a.account.pqReady)
+        assertFalse(a.account.pqKeysSeen)
         assertNull(a.account.vaultRecord(vault)["wrap_kinds"])
-        assertTrue(a.account.pqEnabled, "the switch is the user's: it stays")
+        assertTrue(a.account.pqEnabled && a.account.pqReady, "5.0: always on")
     }
 }

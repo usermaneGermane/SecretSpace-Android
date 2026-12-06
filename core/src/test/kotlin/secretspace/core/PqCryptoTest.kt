@@ -25,6 +25,7 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -216,12 +217,13 @@ class PqCryptoTest {
         assertEquals("classic", ac.wrapKind("not base64!"))
     }
 
-    /** A vault still in the SecretSpace 3 format keeps classic wraps in that format, even with the switch on. */
+    /**
+     * A vault still in the SecretSpace 3 format keeps classic wraps in that format (a member may still run
+     * SecretSpace 3); 5.0 gives it no new wraps at all until it moves to the current format.
+     */
     @Test fun anOldFormatVaultNeverGetsAHybridWrap() {
         val store = AccountStore(Files.createTempDirectory("olda").toFile(), PasswordSecretStore(1, 64, 1))
         val account = NewAccount.prepare(store, "olda", "pw", 1, 64, 1).createHere(store)
-        account.setPqEnabled(true)
-        account.setPqPublished(true)
         assertTrue(account.pqReady)
         val key = ac.newVaultKey()
         val id = ac.newVaultId()
@@ -230,26 +232,23 @@ class PqCryptoTest {
         assertTrue(ac.wrapFormat(wrapped) === ac.OLD)
         assertEquals(3, unb64(account.wrapForSelf(key, id))[0].toInt())
         assertContentEquals(key, ac.unwrapKey(account.keyset, wrapped, id, "olda"))
-        // ... and the switch alone (keys not on a server) is not enough
+        // ... and keys not on a server change nothing: 5.0 always wraps post-quantum
         account.setPqPublished(false)
-        assertEquals(2, unb64(account.wrapForSelf(key, id))[0].toInt())
+        assertEquals(3, unb64(account.wrapForSelf(key, id))[0].toInt())
+        val e = assertFailsWith<SyncError> { AccountSync.wrap(account, key, id, ac.OLD, "olda") }
+        assertContains(e.message!!, "format of SecretSpace 3")
     }
 
-    /** Settings: an account on no server just keeps the choice, for when it goes on one. */
-    @Test fun anAccountOnNoServerJustStoresTheChoice() {
+    /** 5.0: an account on no server is post-quantum too; its keys go up with it. */
+    @Test fun anAccountOnNoServerIsPostQuantumToo() {
         val store = AccountStore(Files.createTempDirectory("solo").toFile(), PasswordSecretStore(1, 64, 1))
         val account = NewAccount.prepare(store, "solo", "pw", 1, 64, 1).createHere(store)
-        assertFalse(account.pqEnabled)
-        assertTrue(OpenAccount(account).pqHint().startsWith("Off."))
-        assertEquals("stored", AccountSync.setPqProtection(account, true))
-        assertTrue(store.unlock("solo", "pw").pqEnabled)
+        assertTrue(account.pqEnabled && account.pqReady)
         assertFalse(account.pqPublished)
-        assertEquals("On. Your keys are published when this account goes on a server.", OpenAccount(account).pqHint())
-        // a vault made now stays classic: nobody has the keys yet
+        assertEquals("Always on. Your post-quantum keys are published when this account goes on a server.",
+            OpenAccount(account).pqHint())
         val made = account.createVault("Box")
-        assertEquals("classic", ac.wrapKind(account.vaultRecord(made.hex)["wrapped_key"]!!.jsonPrimitive.content))
-        assertEquals("off", AccountSync.setPqProtection(account, false))
-        assertFalse(store.unlock("solo", "pw").pqEnabled)
+        assertEquals("pq", ac.wrapKind(account.vaultRecord(made.hex)["wrapped_key"]!!.jsonPrimitive.content))
     }
 
     // ===================================================================== C. the vectors every port is held to

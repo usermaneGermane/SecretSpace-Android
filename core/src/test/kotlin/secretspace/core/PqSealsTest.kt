@@ -355,8 +355,10 @@ class PqSealsTest {
     }
 
     /** An account made on a PC (that PC stays in the lab), signed in on a fresh phone. */
-    private fun phone(who: String): OpenAccount {
-        val made = pc("new_account", mapOf("who" to who))
+    private fun phone(who: String): OpenAccount = signIn(who, pc("new_account", mapOf("who" to who)))
+
+    /** The account a PC made ([made]: new_account's reply), signed in on a fresh phone. */
+    private fun signIn(who: String, made: Obj): OpenAccount {
         val store = AccountStore(Files.createTempDirectory("pq2b-$who").toFile(), PasswordSecretStore(1, 64, 1))
         val signed = AccountSync.signIn(store, url, ca, who, made["password"] as String, made["secret_key_text"] as String)
         return OpenAccount(signed.account).also { it.load() }
@@ -364,9 +366,23 @@ class PqSealsTest {
 
     private fun sync(open: OpenAccount) = open.sync { _, result -> fail("no conflicts expected: ${result.conflicts}") }
 
-    private fun pqOn(open: OpenAccount) {
-        open.setPqProtection(true)
-        assertTrue(open.account.pqReady, "post-quantum protection is ready")
+    /** 5.0 has no switch: post-quantum is always ready. */
+    private fun pqOn(open: OpenAccount) = assertTrue(open.account.pqReady, "post-quantum protection is ready")
+
+    /** [work] with the PCs making no seals (as an app before 4.17 left its lines); sealing again afterwards. */
+    private fun <T> withoutPcSeals(work: () -> T): T {
+        pc("sealing", mapOf("on" to false))
+        try {
+            return work()
+        } finally {
+            pc("sealing", mapOf("on" to true))
+        }
+    }
+
+    /** This phone forgets [who]'s PQ keys (as one that met them before they had any), keeping the rest. */
+    private fun forgetPqKeys(open: OpenAccount, who: String) {
+        val seen = open.account.contact(who)!!
+        open.account.rememberContact(who, seen.publicKey, seen.signingKey, seen.verified)
     }
 
     /** A vault of [open]'s with one entry, on the server, shared with [with] as editors. */
@@ -431,7 +447,7 @@ class PqSealsTest {
         assertEquals("s2b1", seal["by"])
         assertEquals(3, covers(seal).size)
         assertEquals(listOf(seal), serverSeals(a, team))
-        assertTrue(a.activity(team).all { it.pq && it.state == Changelog.OK })
+        assertTrue(a.activity(team).all { it.pq == OpenAccount.PQ_SEALED && it.state == Changelog.OK })
         sync(a)                                                            // nothing new: none
         assertEquals(listOf(seal), sealsIn(a, team))
         a.add(team, "VPN", "me", "vpn")
@@ -448,31 +464,34 @@ class PqSealsTest {
         assertEquals(emptyList(), onPc.problems)
     }
 
-    @Test fun noSealsWhilePqIsNotReady() {
+    /** Lines from before 5.0 (made by an app before 4.17: no seals) get their seal at this phone's next sync. */
+    @Test fun linesFromBefore50AreSealedAtTheNextSync() {
         needLab()
-        val a = phone("s2b2")
-        val team = a.createVault("Team")
-        a.add(team, "Router", "me", "r0uter")
-        sync(a)
+        val made = pc("new_account", mapOf("who" to "s2b2"))
+        withoutPcSeals { pc("make_vault", mapOf("who" to "s2b2", "name" to "Team", "site" to "Router", "password" to "r0uter")) }
+        val a = signIn("s2b2", made)                                       // signing in fetches, and seals nothing
+        val team = a.vaults().single { it.name == "Team" }.id
         assertFalse(Changelog.SEALS_KEY in a.account.vaultFile(team).load())
-        assertTrue(a.activity(team).none { it.pq })
-        // turned on later: the lines written before get their seal at the next sync, even with nothing else to sync
-        pqOn(a)
+        assertEquals(listOf(OpenAccount.PQ_NOT_SEALED), a.activity(team).map { it.pq })
+        // the lines written before get their seal at the next sync, even with nothing else to sync
         sync(a)
         val seal = sealsIn(a, team).single()
         assertEquals(1, covers(seal).size)
         assertEquals(listOf(seal), serverSeals(a, team))
+        assertEquals(listOf(OpenAccount.PQ_SEALED), a.activity(team).map { it.pq })
     }
 
     @Test fun aReaderNeverSeals() {
         needLab()
-        val a = phone("s2b3")
-        val team = a.createVault("Team")
-        a.add(team, "Router", "me", "r0uter")
-        sync(a)
-        // something to take from the server (the account's PC adds an entry), so the reader's sync does commit
-        pc("sync", mapOf("who" to "s2b3"))
-        pc("add", mapOf("who" to "s2b3", "name" to "Team", "site" to "Mail", "password" to "m4il"))
+        val made = pc("new_account", mapOf("who" to "s2b3"))
+        val a = withoutPcSeals {                                           // lines from before the seals
+            pc("make_vault", mapOf("who" to "s2b3", "name" to "Team", "site" to "Router", "password" to "r0uter"))
+            val phone = signIn("s2b3", made)
+            // something to take from the server (the account's PC adds an entry), so the reader's sync does commit
+            pc("add", mapOf("who" to "s2b3", "name" to "Team", "site" to "Mail", "password" to "m4il"))
+            phone
+        }
+        val team = a.vaults().single { it.name == "Team" }.id
         pqOn(a)
         a.account.markVault(team, "role" to JsonPrimitive(AccountStore.ROLE_READER))
         assertFalse(a.account.vaultFile(team).canWrite)
@@ -508,68 +527,65 @@ class PqSealsTest {
         val log = Changelog.linesOf(a.account.vaultFile(team).load())
         assertEquals(listOf(log[1]["id"]), covers(second).map { it[0] })   // the PC sealed only its new line
         assertTrue(Changelog.sealValid(second, team, ac.mldsaPublicOf(a.account.keyset)))
-        assertEquals(listOf("s2b7" to true, "s2b7" to true), marks(a, team))
+        assertEquals(listOf("s2b7" to OpenAccount.PQ_SEALED, "s2b7" to OpenAccount.PQ_SEALED), marks(a, team))
         assertEquals(emptyList(), a.ignoredSeals(team))
     }
 
-    /** The phone seals; a member's PC, which met the phone's account before PQ, checks it once it has the PQ keys. */
+    /** The phone seals at every sync; a member's PC, which took the vault with the phone account's PQ keys, checks it. */
     @Test fun aMembersPcSeesThePhonesSealsAndThePhoneSeesItsLines() {
         needLab()
         val a = phone("s2a4")
         pc("new_account", mapOf("who" to "s2b4"))
         val team = team(a, "s2b4")
-        pc("sync", mapOf("who" to "s2b4"))                                 // bob's PC meets alice, no PQ yet
+        pc("sync", mapOf("who" to "s2b4"))                                 // bob's PC takes the vault and alice's PQ keys
         pqOn(a)
         a.add(team, "Mail", "me", "m4il")
         sync(a)
-        assertEquals(1, sealsIn(a, team).size)
-        assertEquals(listOf("s2a4" to true, "s2a4" to true), marks(a, team))
+        assertEquals(2, sealsIn(a, team).size)                             // one per sync
+        assertEquals(listOf("s2a4" to OpenAccount.PQ_SEALED, "s2a4" to OpenAccount.PQ_SEALED), marks(a, team))
         // alice's PC: her own key, nothing to look up
         assertEquals(List(2) { Triple("s2a4", Changelog.OK, true) }, pcSees("s2a4").rows)
-        // bob's PC: no mark until it has her checked PQ keys
-        assertEquals(List(2) { Triple("s2a4", Changelog.OK, false) }, pcSees("s2b4").rows)
-        assertEquals(true, pc("note_pq_keys", mapOf("who" to "s2b4", "contact" to "s2a4"))["mldsa"])
+        // bob's PC holds her checked PQ keys (taken with the vault): marked
         val bobs = pcSees("s2b4")
         assertEquals(List(2) { Triple("s2a4", Changelog.OK, true) }, bobs.rows)
-        assertEquals(listOf(true), bobs.valid)
-        // bob (PQ off) writes a line on his PC: no mark and no seal of his
+        assertEquals(listOf(true, true), bobs.valid)
+        // bob writes a line on his PC: 5.0 seals his batch too
         pc("add", mapOf("who" to "s2b4", "name" to "Team", "site" to "Bank", "password" to "b4nk"))
         sync(a)
-        assertEquals(listOf("s2a4"), sealsIn(a, team).map { it["by"] })
-        assertEquals(listOf("s2b4" to false, "s2a4" to true, "s2a4" to true), marks(a, team))
+        assertEquals(listOf("s2a4", "s2a4", "s2b4"), sealsIn(a, team).map { it["by"] })
+        assertEquals(listOf("s2b4" to OpenAccount.PQ_SEALED, "s2a4" to OpenAccount.PQ_SEALED, "s2a4" to OpenAccount.PQ_SEALED), marks(a, team))
     }
 
-    /** The other way: a PC seals; the member's phone shows the mark once Check signatures fetched the PC account's PQ keys. */
+    /** The other way: a PC seals; a phone without the PC account's PQ keys shows "classic" until Check signatures. */
     @Test fun aPhoneMemberSeesAPcsSealsAfterCheckSignatures() {
         needLab()
         pc("new_account", mapOf("who" to "s2a5"))
         val b = phone("s2b5")
         pc("make_vault", mapOf("who" to "s2a5", "name" to "Team", "site" to "Router", "password" to "r0uter"))
         pc("share", mapOf("who" to "s2a5", "name" to "Team", "to" to "s2b5", "role" to AccountStore.ROLE_EDITOR))
-        sync(b)                                                            // the phone meets alice, no PQ yet
+        sync(b)                                                            // the phone meets alice with her PQ keys
         val team = b.vaults().single { it.name == "Team" }.id
-        assertNull(b.account.contact("s2a5")!!.mldsaPublic)
-        pc("pq_on", mapOf("who" to "s2a5"))
+        assertNotNull(b.account.contact("s2a5")!!.mldsaPublic)
+        forgetPqKeys(b, "s2a5")                                            // a phone without them
         pc("add", mapOf("who" to "s2a5", "name" to "Team", "site" to "Mail", "password" to "m4il"))
         sync(b)
-        val pcSeal = sealsIn(b, team).single()
-        assertEquals(2, covers(pcSeal).size)                               // both of alice's lines
-        assertEquals(List(2) { Changelog.OK to false }, b.activity(team).map { it.state to it.pq })
+        assertEquals(listOf("s2a5", "s2a5"), sealsIn(b, team).map { it["by"] })   // one per sync of alice's PC
+        assertEquals(List(2) { Changelog.OK to OpenAccount.PQ_CLASSIC }, b.activity(team).map { it.state to it.pq })
         assertEquals(setOf("s2a5"), b.sealedWithoutKeys(team))
         b.fetchKeys(b.sealedWithoutKeys(team))                             // Activity -> Check signatures
         assertNotNull(b.account.contact("s2a5")!!.mldsaPublic)
-        assertEquals(List(2) { Changelog.OK to true }, b.activity(team).map { it.state to it.pq })
+        assertEquals(List(2) { Changelog.OK to OpenAccount.PQ_SEALED }, b.activity(team).map { it.state to it.pq })
         assertEquals(emptySet(), b.sealedWithoutKeys(team))
         assertEquals(emptyList(), b.ignoredSeals(team))
         // the phone seals its own line in the same vault; alice's PC checks it with the phone account's PQ keys
         pqOn(b)
         b.add(team, "Bank", "me", "b4nk")
         sync(b)
-        assertEquals(listOf("s2a5", "s2b5"), sealsIn(b, team).map { it["by"] })
-        assertEquals(listOf("s2b5" to true, "s2a5" to true, "s2a5" to true), marks(b, team))
+        assertEquals(listOf("s2a5", "s2a5", "s2b5"), sealsIn(b, team).map { it["by"] })
+        assertEquals(listOf("s2b5" to OpenAccount.PQ_SEALED, "s2a5" to OpenAccount.PQ_SEALED, "s2a5" to OpenAccount.PQ_SEALED), marks(b, team))
         assertEquals(true, pc("note_pq_keys", mapOf("who" to "s2a5", "contact" to "s2b5"))["mldsa"])
         val onPc = pcSees("s2a5")
-        assertEquals(listOf(true, true), onPc.valid)
+        assertEquals(listOf(true, true, true), onPc.valid)
         assertEquals(listOf(Triple("s2a5", Changelog.OK, true), Triple("s2a5", Changelog.OK, true),
             Triple("s2b5", Changelog.OK, true)), onPc.rows)
     }
@@ -599,7 +615,7 @@ class PqSealsTest {
             session.logout()
         }
         sync(a)
-        assertEquals(listOf(Changelog.OK to true), a.activity(team).map { it.state to it.pq })      // her own seal too
+        assertEquals(listOf(Changelog.OK to OpenAccount.PQ_SEALED), a.activity(team).map { it.state to it.pq })  // her own seal too
         assertEquals(listOf("s2a6" to "signature"), a.ignoredSeals(team).map { it.by to it.why })
         assertEquals(2, sealsIn(a, team).size)
         val onPc = pcSees("s2a6")

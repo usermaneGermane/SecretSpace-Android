@@ -95,6 +95,9 @@ class ExportForPcTest {
                     put("seals", Py.json(listOf(first, second)))
                     put("messages", JsonArray(listOf(first, second).map { JsonPrimitive(ac.b64(Changelog.sealMessage(vaultHex, it))) }))
                 })
+                // 5.0: the fingerprint v2 this phone reads out (DESIGN-PQC.md §14 item 6), and the 4.x one
+                put("fingerprint_v2", ac.ownFingerprint(keyset))
+                put("fingerprint_v1", ac.accountFingerprint(ac.publicKeyOf(keyset), ac.signingKeyOf(keyset)))
             }
         }
         File("build/android-pq-made.json").writeText(JsonObject(mapOf("accounts" to JsonArray(accounts))).toString(),
