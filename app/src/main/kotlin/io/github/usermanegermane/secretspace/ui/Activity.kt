@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import secretspace.core.AccountStore
 import secretspace.core.Changelog
+import secretspace.core.OpenAccount
 import secretspace.core.Times
 
 /**
@@ -40,11 +41,12 @@ fun ActivityScreen(state: AppState, vaultId: String) {
             rows.forEach { row ->
                 Card(padding = Sp.m) {
                     Text(Times.long(row.at), style = Type.caption, color = Look.c.muted)
-                    // "· post-quantum": also checked by the author's ML-DSA-65 seal (step 2b)
-                    val mark = if (row.pq && row.state == Changelog.OK) "  · post-quantum" else ""
-                    Text("${row.by} ${row.what}$mark", style = Type.body, color = when (row.state) {
-                        Changelog.BAD -> Look.c.danger
-                        Changelog.UNKNOWN -> Look.c.warn
+                    // The author's ML-DSA-65 seal (5.0): checked, still to come with their next sync (muted,
+                    // never bad), or no PQ keys.
+                    Text("${row.by} ${row.what}${activityMark(row)}", style = Type.body, color = when {
+                        row.state == Changelog.BAD -> Look.c.danger
+                        row.state == Changelog.UNKNOWN -> Look.c.warn
+                        row.pq == OpenAccount.PQ_NOT_SEALED -> Look.c.muted
                         else -> Look.c.text
                     })
                     when (row.state) {
@@ -103,4 +105,11 @@ fun ServerLogScreen(state: AppState, vaultId: String) {
             }
         }
     }
+}
+
+/** The post-quantum mark after an Activity line whose signature checks (the PC's activity_dialog). */
+fun activityMark(row: OpenAccount.ActivityRow): String = if (row.state != Changelog.OK) "" else when (row.pq) {
+    OpenAccount.PQ_SEALED -> "  · post-quantum"
+    OpenAccount.PQ_NOT_SEALED -> "  · not sealed yet"
+    else -> "  · classic"
 }

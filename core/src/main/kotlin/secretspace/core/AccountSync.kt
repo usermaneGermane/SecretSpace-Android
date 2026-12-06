@@ -17,6 +17,11 @@ import secretspace.core.AccountCrypto as ac
  * account_sync.py). Merging a vault's entries is stage 3.
  */
 object AccountSync {
+    /** What sharing with an account that has no post-quantum keys says (5.0, DESIGN-PQC.md §14 item 7). */
+    const val NO_PQ_KEYS = "“{name}” has no post-quantum keys yet, and SecretSpace 5.0 shares vaults only " +
+        "post-quantum. Ask {name} to update SecretSpace to 5.0 and sync once, then try again."
+
+    fun noPqKeys(name: String): String = NO_PQ_KEYS.replace("{name}", name)
 
     // ------------------------------------------------------------------ whose key is this?
     /** json.dumps(..., ensure_ascii=True) of one string, as the PC writes it. */
@@ -51,11 +56,12 @@ object AccountSync {
         ac.sign(account.keyset, keyMessage(vaultHex, generation, member, wrappedKey, account.username))
 
     /**
-     * Does this device add ``key_sig_pq`` to the keys it signs (step 2a)? Its
-     * own PQ protection is ready (switch on, keys on the server) and the
-     * server keeps the field (pq2).
+     * Does this device add ``key_sig_pq`` to the keys it signs? Always from
+     * 5.0 (DESIGN-PQC.md §14 item 2): the server (pq-only) refuses a wrapped
+     * key without one.
      */
-    fun signsPq(account: Account, server: AccountServer): Boolean = account.pqReady && server.hasPq2()
+    @Suppress("UNUSED_PARAMETER")
+    fun signsPq(account: Account, server: AccountServer): Boolean = account.pqReady
 
     /**
      * The ML-DSA-65 signature over the SAME key message as [signKey], or ""
@@ -90,13 +96,25 @@ object AccountSync {
      * remembered on first sight; for one it has, the signer must be whoever
      * signed the key held now, or someone whose fingerprint was compared.
      *
-     * Post-quantum (DESIGN-PQC.md step 2a): when the key also carries
-     * ``key_sig_pq``, it must verify with the signer's checked ML-DSA key too,
-     * or the key is refused. Without one, Ed25519 alone is taken (keys signed
-     * before the signer turned post-quantum on).
+     * Post-quantum (DESIGN-PQC.md §14 item 3, 5.0): when the signer's PQ keys
+     * are known here, ``key_sig_pq`` is REQUIRED and must verify with the
+     * signer's checked ML-DSA key, or the key is refused. Known means:
+     *
+     * - this account's own, once this device has seen them on the server
+     *   (``ownPqKnown``; default [Account.pqKeysSeen], as it was before this
+     *   sync published anything; it never goes back, so a server that hides
+     *   the keys later cannot reopen the window): the device that published
+     *   them back-filled every copy this account signed in that same sync;
+     * - a contact's stored (pinned) PQ keys, or the checked ones just looked
+     *   up for a signer seen for the first time.
+     *
+     * A key without ``key_sig_pq`` from a signer whose PQ keys are not known
+     * here is taken on Ed25519 alone: the back-fill window, closed by the
+     * signer's next sync (back-fill runs at every sync). A ``key_sig_pq`` that
+     * is there is always checked, as in step 2a.
      */
     fun checkKey(account: Account, server: AccountServer, there: JsonObject, name: String,
-                 heldFrom: String? = null): String {
+                 heldFrom: String? = null, ownPqKnown: Boolean? = null): String {
         val signer = there.text("key_signer") ?: ""
         val sig = there.text("key_sig") ?: ""
         val wrapped = there.text("wrapped_key") ?: ""
@@ -136,7 +154,15 @@ object AccountSync {
                 "trust this server with that vault.",
         )
         var noted: ContactKeys? = null
-        if (pqSig.isNotEmpty()) {
+        if (pqSig.isEmpty()) {
+            val known = if (signer == account.username) ownPqKnown ?: account.pqKeysSeen
+            else (looked?.mldsaPublic ?: seen?.mldsaPublic) != null
+            if (known) throw KeyNotTrusted(
+                "The key the server offers for the vault “$name” has no post-quantum signature, though " +
+                    "“$signer” has post-quantum keys and SecretSpace 5.0 requires it. Nothing was changed, and " +
+                    "nothing of this vault was sent. $signer adds it with their next sync; sync again after that.",
+            )
+        } else {
             val (mldsa, toNote) = signerMldsa(account, server, signer, seen, looked)
             noted = toNote
             if (mldsa == null) throw KeyNotTrusted(
@@ -156,9 +182,10 @@ object AccountSync {
     }
 
     /**
-     * Step 2a back-fill: the copies of a vault key that this account signed
-     * with Ed25519 before its PQ protection was ready get their ``key_sig_pq``
-     * now, so existing vaults gain it without a new key.
+     * Back-fill (step 2a; every sync from 5.0): the copies of a vault key
+     * that this account signed with Ed25519 before it had post-quantum keys
+     * get their ``key_sig_pq`` now, so existing vaults gain it without a new
+     * key.
      *
      * - Its own copy (``there``, from /v2/me).
      * - Other members' copies it signed (an owner who shared or changed the
@@ -223,7 +250,10 @@ object AccountSync {
         val mlkemPublic: ByteArray? = null, val mldsaPublic: ByteArray? = null,
         /** Said when the server's PQ keys did not check out (they were ignored), else "". */
         val pqWarning: String = "",
-    )
+    ) {
+        /** Is [fingerprint] version 2 (5.0: the PQ keys checked out and are in it)? */
+        val fingerprintV2: Boolean get() = mlkemPublic != null && mldsaPublic != null
+    }
 
     /** Another account's keys from the server, set against what this device saw before. */
     fun lookupContact(account: Account, server: AccountServer, username: String): ContactKeys {
@@ -266,8 +296,9 @@ object AccountSync {
             status = if (same) "known" else "changed"
             verified = same && seen.verified
         }
-        return ContactKeys(name, public, signing, ac.accountFingerprint(public, signing), status, verified,
-            mlkem, mldsa, pqWarning)
+        // Version 2 (5.0) over the PQ keys too when they checked out; an account without them still has the first one.
+        return ContactKeys(name, public, signing, ac.accountFingerprint(public, signing, mlkem, mldsa), status,
+            verified, mlkem, mldsa, pqWarning)
     }
 
     private val PQ_FIELDS = listOf("mlkem_public", "mldsa_public", "pq_sig", "pq_sig_mldsa")
@@ -284,11 +315,11 @@ object AccountSync {
         }
     }
 
-    // ------------------------------------------------------------------ post-quantum protection (DESIGN-PQC.md; D1, D2)
+    // ------------------------------------------------------------------ post-quantum (DESIGN-PQC.md §14: always on)
     /**
-     * The account's PQ keys onto its server, once, when its switch is on and
-     * the server has pq1. Notes whether the server holds THIS account's PQ
-     * keys ([Account.pqPublished]). Returns that.
+     * The account's PQ keys onto its server, once: at the first sync of an
+     * account that has none there (5.0: always, no switch). Notes whether the
+     * server holds THIS account's PQ keys ([Account.pqPublished]). Returns that.
      */
     fun publishPqKeys(account: Account, server: AccountServer, me: JsonObject? = null): Boolean {
         if (!server.hasPq()) return false
@@ -298,10 +329,6 @@ object AccountSync {
             // Set before (by this or another device of the account).
             account.setPqPublished(there == ours)
             return account.pqPublished
-        }
-        if (!account.pqEnabled) {
-            account.setPqPublished(false)
-            return false
         }
         try {
             server.putPqKeys(ac.signPqKeys(account.keyset, account.username))
@@ -315,68 +342,32 @@ object AccountSync {
     }
 
     /**
-     * Settings -> "Post-quantum protection". Off: only remembered (keys on a
-     * server stay there; they cannot be withdrawn). On: an account on a server
-     * publishes its PQ keys now -- a server without pq1 throws SyncError and
-     * the switch stays off. Returns "off", "stored" (no server) or "published".
-     * ``session``: a server to log in to instead of the account's (tests).
+     * ``key`` wrapped for ``name``: from 5.0 always the hybrid wrap
+     * (DESIGN-PQC.md §14 item 2), which exists only in the current format.
+     * A member without checked PQ keys gets nothing (SyncError), never a
+     * classic wrap.
      */
-    fun setPqProtection(account: Account, on: Boolean, session: AccountServer? = null): String {
-        if (!on) {
-            account.setPqEnabled(false)
-            return "off"
-        }
-        if (account.server == null) {
-            account.setPqEnabled(true)
-            return "stored"
-        }
-        val server = loggedIn(account, session)
-        try {
-            if (!server.hasPq()) throw SyncError(AccountServer.PQ_TOO_OLD)
-            account.setPqEnabled(true)
-            try {
-                publishPqKeys(account, server)
-            } catch (e: SyncError) {
-                account.setPqEnabled(false)
-                throw e
-            }
-        } finally {
-            server.logout()
-        }
-        return "published"
-    }
-
-    /**
-     * Is a hybrid wrap written for ``name`` (DESIGN-PQC.md §6)? The server has
-     * pq1, the vault is in the current format, and the member's PQ keys are
-     * published and checked -- for this account, its switch is on and its keys
-     * are on the server.
-     */
-    internal fun pqFor(account: Account, server: AccountServer, fmt: Format, name: String,
-                       keys: ContactKeys? = null): Boolean {
-        if (fmt !== ac.NOW || !server.hasPq()) return false
-        if (name == account.username) return account.pqReady
-        return keys?.mlkemPublic != null && keys.mldsaPublic != null
-    }
-
-    private fun wrap(account: Account, server: AccountServer, key: ByteArray, vaultId: ByteArray, fmt: Format,
-                     name: String, keys: ContactKeys? = null): String {
-        if (name == account.username) return account.wrapForSelf(key, vaultId, pqFor(account, server, fmt, name), fmt)
+    internal fun wrap(account: Account, key: ByteArray, vaultId: ByteArray, fmt: Format, name: String,
+                     keys: ContactKeys? = null): String {
+        if (fmt !== ac.NOW) throw SyncError(
+            "This vault is still in the format of SecretSpace 3. It moves to the current one by itself at a sync " +
+                "once every member has updated; try again after that.",
+        )
+        if (name == account.username) return account.wrapForSelf(key, vaultId, true, fmt)
         val them = keys ?: throw IllegalArgumentException("no keys for $name")
-        if (pqFor(account, server, fmt, name, them)) {
-            return ac.wrapKeyPq(them.publicKey, them.mlkemPublic!!, key, vaultId, name)
-        }
-        return ac.wrapKey(them.publicKey, key, vaultId, name, fmt)
+        val mlkem = them.mlkemPublic
+        if (mlkem == null || them.mldsaPublic == null) throw SyncError(noPqKeys(name))
+        return ac.wrapKeyPq(them.publicKey, mlkem, key, vaultId, name)
     }
 
     /**
      * A vault made here, about to go onto the server for the first time: its
-     * key wrapped as this server can take it (hybrid only with pq1). The key
-     * has never left this device, so wrapping it again is safe.
+     * key wrapped as a 5.0 server takes it (hybrid). The key has never left
+     * this device, so wrapping it again is safe.
      */
-    private fun ownWrapForServer(account: Account, server: AccountServer, vaultId: String, record: JsonObject): JsonObject {
+    private fun ownWrapForServer(account: Account, vaultId: String, record: JsonObject): JsonObject {
         val file = account.vaultFile(vaultId)
-        val wanted = pqFor(account, server, file.fmt, account.username)
+        val wanted = file.fmt === ac.NOW && account.pqReady
         if ((ac.wrapKind(record.text("wrapped_key") ?: "") == "pq") == wanted) return record
         account.markVault(vaultId, "wrapped_key" to JsonPrimitive(account.wrapForSelf(file.vaultKey, file.id, wanted,
             file.fmt)))
@@ -407,19 +398,23 @@ object AccountSync {
     }
 
     /**
-     * Decision D2: show "Upgrade to post-quantum" for a vault this account
-     * owns when everyone in it (this account included) has checked PQ keys
-     * but not every copy of its key is known to be a hybrid wrap. Pressing it
-     * is Change key ([changeKey]), which then writes hybrid wraps. Never done
-     * on its own.
+     * Owner decision U (DESIGN-PQC.md §14 item 5): does this vault get a new,
+     * post-quantum key at this sync? It is one this account owns (not the
+     * personal one, whose key lives in the keyset), on the server, whose
+     * copies are not all "pq" as the server lists them ("wrap"), and every
+     * member -- this account included -- has checked PQ keys and an account
+     * in the current format. A member whose keys changed since this phone
+     * last saw them stops it (no new key goes to keys that are not the ones
+     * seen).
      */
-    fun pqUpgradeOffered(account: Account, server: AccountServer, vaultId: String): Boolean {
+    fun pqUpgradeDue(account: Account, server: AccountServer, vaultId: String): Boolean {
+        val record = account.vaultRecord(vaultId)
         if (vaultId == account.personalId || account.vaultRole(vaultId) != AccountStore.ROLE_OWNER ||
-            !account.pqReady || !server.hasPq()
+            !record.flag("on_server") || record.flag("gone_from_server") || !account.pqReady
         ) return false
         val listing = server.members(vaultId)
-        if (!membersConverted(listing)) return false
         val listed = (listing["members"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        if (listed.isEmpty() || !membersConverted(listing)) return false
         if (listed.all { wrapKindOf(account, vaultId, it.text("username") ?: "", it) == "pq" }) return false
         for (m in listed) {
             val name = m.text("username") ?: ""
@@ -432,6 +427,35 @@ object AccountSync {
             if (keys.status == "changed" || keys.mlkemPublic == null) return false
         }
         return true
+    }
+
+    /**
+     * Owner decision U: at sync, every vault this account owns whose key is
+     * not yet post-quantum for every member gets a new one by itself, once
+     * every member has PQ keys -- the existing rotate ([changeKey], nobody
+     * removed), which writes only hybrid wraps. At most once per vault per
+     * sync: the caller runs this once, after the vaults are synced.
+     *
+     * ``local`` maps vault id to its data here. Returns {vault id: its data
+     * afterwards} for the vaults upgraded. A vault that cannot be upgraded
+     * yet (a member without PQ keys, a sync decision pending, a key changed
+     * on another device meanwhile) is left for a later sync; nothing here is
+     * an error the user must act on.
+     */
+    fun upgradeVaults(account: Account, server: AccountServer, local: Map<String, Obj>): Map<String, Obj> {
+        val done = linkedMapOf<String, Obj>()
+        for (vaultId in account.vaultIds()) {
+            if (vaultId == account.personalId || vaultId !in local) continue
+            try {
+                if (!pqUpgradeDue(account, server, vaultId)) continue
+                done[vaultId] = changeKey(account, server, vaultId, local.getValue(vaultId))
+            } catch (e: SyncError) {
+                continue
+            } catch (e: CryptoError) {
+                continue
+            }
+        }
+        return done
     }
 
     // ------------------------------------------------------------------ sessions
@@ -496,6 +520,7 @@ object AccountSync {
         val server = AccountServer(url.trim(), caFile)
         server.checkApi()
         var outcome = "joined"
+        var published: Boolean
         try {
             try {
                 server.login(account.username, login)
@@ -512,15 +537,19 @@ object AccountSync {
                     "signing_key" to JsonPrimitive(account.signingKey),
                     "recovery_proof" to JsonPrimitive(ac.b64(ac.recoveryProof(account.keyset))),
                     "personal_vault" to JsonPrimitive(account.personalId),
-                )))
+                    // The four post-quantum fields: a 5.0 server requires them.
+                ) + ac.signPqKeys(account.keyset, account.username).mapValues { JsonPrimitive(it.value) }))
                 server.login(account.username, login)
                 outcome = "created"
             }
             checkPersonalVault(server, account.username, account.personalId)
+            // Created with its PQ keys; joined: an older account's first 5.0 server gets them now if it has none.
+            published = outcome == "created" || publishPqKeys(account, server)
         } finally {
             server.logout()
         }
         account.setServer(server.url, caFile)
+        account.setPqPublished(published)              // (after: a new server forgets it)
         return outcome
     }
 
@@ -564,6 +593,10 @@ object AccountSync {
             return changes
         }
         if (server.hasSharing() && me.text("signing_key").isNullOrEmpty()) server.putSigningKey(account.signingKey)
+        // Whether this device knew its own PQ keys to be on the server BEFORE this sync (checkKey): an account whose
+        // keys are published only now (the first 5.0 sync of an older account, a direct jump) has own keys without
+        // key_sig_pq until the back-fill below signs them.
+        val ownPqKnown = account.pqKeysSeen
         publishPqKeys(account, server, me)
         if (server.hasRecovery() && !me.flag("can_recover")) server.putRecoveryProof(ac.recoveryProof(account.keyset))
         val sealed = me.text("recovery")
@@ -589,7 +622,7 @@ object AccountSync {
                     }
                     continue
                 }
-                record = ownWrapForServer(account, server, vaultId, record)
+                record = ownWrapForServer(account, vaultId, record)
                 val wrapped = record.text("wrapped_key")!!
                 try {
                     server.createVault(vaultId, file.sealedName(), wrapped,
@@ -620,7 +653,7 @@ object AccountSync {
                     "was changed, and nothing of this vault was sent.",
             )
             if (generation > held) {
-                val signer = checkKey(account, server, there, file.name, record.text("key_signer") ?: "")
+                val signer = checkKey(account, server, there, file.name, record.text("key_signer") ?: "", ownPqKnown)
                 try {
                     account.rekeyVault(vaultId, there.text("wrapped_key") ?: "", generation)
                 } catch (e: Exception) {
@@ -648,8 +681,8 @@ object AccountSync {
                     account.markVault(vaultId, "key_signer" to JsonPrimitive(account.username))
                 }
             }
-            // A key this account signed before its PQ protection was ready gets its ML-DSA signature now
-            // (step 2a; one without key_sig gets none).
+            // A key this account signed before it had PQ keys gets its ML-DSA signature now (every sync; one
+            // without key_sig gets none).
             backfillKeySigPq(account, server, vaultId, there)
             val role = there.text("role")?.takeIf { it in AccountStore.ROLES } ?: AccountStore.ROLE_OWNER
             if (role != account.vaultRole(vaultId)) {
@@ -687,7 +720,7 @@ object AccountSync {
 
         for ((vaultId, there) in listed) {
             if (vaultId in extraHere) continue
-            val signer = checkKey(account, server, there, "(new on the server)")
+            val signer = checkKey(account, server, there, "(new on the server)", ownPqKnown = ownPqKnown)
             val file = try {
                 account.adoptVault(vaultId, there.text("wrapped_key") ?: "", there.text("name") ?: "",
                     there.text("role") ?: AccountStore.ROLE_OWNER, there.int("key_generation") ?: 0,
@@ -823,7 +856,9 @@ object AccountSync {
         if (account.vaultRole(vaultId) != AccountStore.ROLE_OWNER) throw SyncError("Only an owner of this vault can share it.")
         val file = account.vaultFile(vaultId)
         if (file.personal) throw SyncError("The personal vault cannot be shared; make another vault for that.")
-        val wrapped = wrap(account, server, file.vaultKey, file.id, file.fmt, keys.username, keys)
+        // 5.0 shares only post-quantum (DESIGN-PQC.md §14 item 7).
+        if (keys.mlkemPublic == null || keys.mldsaPublic == null) throw SyncError(noPqKeys(keys.username))
+        val wrapped = wrap(account, file.vaultKey, file.id, file.fmt, keys.username, keys)
         server.putMember(vaultId, keys.username, role, wrapped,
             signKey(account, vaultId, file.generation, keys.username, wrapped),
             signKeyPq(account, server, vaultId, file.generation, keys.username, wrapped))
@@ -885,8 +920,13 @@ object AccountSync {
         val missing = remove.filter { it !in names }
         if (missing.isNotEmpty()) throw SyncError("Not a member any more: " + missing.joinToString(", ") + ".")
         val staying = names.filter { it !in remove }
-        // The new key in the current format once every member who stays has converted; else the old one.
-        val fmt = if (membersConverted(listing, staying)) ac.NOW else ac.OLD
+        // From 5.0 a new key is written only post-quantum, which exists only in the current format: every member
+        // who stays must have converted their account (an app that has not cannot be on a 5.0 server anyway).
+        if (!membersConverted(listing, staying)) throw SyncError(
+            "A member of this vault has not updated SecretSpace yet, so it cannot get a new key now. Nothing was " +
+                "changed.",
+        )
+        val fmt = ac.NOW
         val newKey = ac.newVaultKey()
         val generation = file.generation + 1
         val wrapped = linkedMapOf<String, String>()
@@ -900,8 +940,8 @@ object AccountSync {
                 )
                 if (keys.status == "new") trustContact(account, keys, false) else notePqKeys(account, keys)
             }
-            // Hybrid where every rule of DESIGN-PQC.md §6 holds, else classic.
-            wrapped[name] = wrap(account, server, newKey, file.id, fmt, name, keys)
+            // Only hybrid (5.0); a member without PQ keys stops it here.
+            wrapped[name] = wrap(account, newKey, file.id, fmt, name, keys)
         }
         val sigs = wrapped.mapValues { e -> JsonPrimitive(signKey(account, vaultId, generation, e.key, e.value)) }
         val fields = linkedMapOf<String, kotlinx.serialization.json.JsonElement>(
@@ -914,11 +954,10 @@ object AccountSync {
                 Py.json(Entries.validateVault(Py.deepCopyObj(merged))), fmt)),
             "revision" to JsonPrimitive(sync.revision),
         )
-        if (signsPq(account, server)) {
-            fields["key_sigs_pq"] = JsonObject(wrapped.mapValues { e ->
-                JsonPrimitive(signKeyPq(account, server, vaultId, generation, e.key, e.value))
-            })
-        }
+        // Required by a 5.0 server for every member who stays.
+        fields["key_sigs_pq"] = JsonObject(wrapped.mapValues { e ->
+            JsonPrimitive(signKeyPq(account, server, vaultId, generation, e.key, e.value))
+        })
         val view = server.rotate(vaultId, JsonObject(fields))
         // The server has it; now this phone. (Interrupted here, the next sync takes the key from the server.)
         account.rekeyVault(vaultId, wrapped.getValue(account.username), generation.toInt())

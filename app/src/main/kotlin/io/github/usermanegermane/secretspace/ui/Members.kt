@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import secretspace.core.AccountStore
 import secretspace.core.AccountSync
+import secretspace.core.SyncError
 
 /** The PC's sharing_ui.ROLE_LABELS and ROLE_NOTES. */
 private val ROLES = listOf(
@@ -56,7 +57,6 @@ private sealed interface MemberAsk {
     data class Fingerprint(val keys: AccountSync.ContactKeys, val role: String?) : MemberAsk   // role: sharing
     data class Remove(val username: String) : MemberAsk
     data object ChangeKey : MemberAsk
-    data object Upgrade : MemberAsk
     data class Role(val username: String, val role: String) : MemberAsk
 }
 
@@ -73,21 +73,16 @@ fun MembersScreen(state: AppState, vaultId: String) {
     val name = open.account.vaultFile(vaultId).name
     val owner = open.account.vaultRole(vaultId) == AccountStore.ROLE_OWNER
     var members by remember(vaultId) { mutableStateOf<List<AccountSync.Member>?>(null) }
-    /** Offer "Upgrade to post-quantum" (owner decision D2)? */
-    var upgrade by remember(vaultId) { mutableStateOf(false) }
     var ask by remember { mutableStateOf<MemberAsk?>(null) }
 
+    // (5.0: no "Upgrade to post-quantum" card any more; an owner's sync upgrades the vault by itself, owner decision U.)
     fun reload() = state.run("Asking the server…") {
-        val (list, offered) = withContext(Dispatchers.IO) { open.membersAndUpgrade(vaultId) }
-        members = list
-        upgrade = offered
+        members = withContext(Dispatchers.IO) { open.members(vaultId) }
     }
 
     /** A step on the server, then the list again. */
     fun step(what: String, work: () -> Unit) = state.run(what) {
-        val (list, offered) = withContext(Dispatchers.IO) { work(); open.membersAndUpgrade(vaultId) }
-        members = list
-        upgrade = offered
+        members = withContext(Dispatchers.IO) { work(); open.members(vaultId) }
     }
 
     LaunchedEffect(vaultId) { reload() }
@@ -100,7 +95,7 @@ fun MembersScreen(state: AppState, vaultId: String) {
             Card {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        SectionLabel("Your fingerprint")
+                        SectionLabel("Your fingerprint (v2, with your post-quantum keys)")
                         Text(open.account.fingerprint, style = Type.mono, color = Look.c.text)
                     }
                     QuietButton("Copy", { Clipboard.copy(context, "Fingerprint", open.account.fingerprint, false)
@@ -123,17 +118,6 @@ fun MembersScreen(state: AppState, vaultId: String) {
                         }
                     }, role = { ask = MemberAsk.Role(m.username, m.role) }, remove = { ask = MemberAsk.Remove(m.username) })
                     Gap(Sp.s)
-                }
-            }
-            if (owner && upgrade) {
-                Gap()
-                Card {
-                    SectionLabel("Post-quantum")
-                    Text("Everyone here has post-quantum keys. Give the vault a new key that is protected against " +
-                        "quantum computers too.", style = Type.body, color = Look.c.text)
-                    Gap(Sp.s)
-                    MainButton("Upgrade to post-quantum", { ask = MemberAsk.Upgrade }, Modifier.fillMaxWidth(),
-                        enabled = state.busy == null)
                 }
             }
             if (owner) {
@@ -160,10 +144,13 @@ fun MembersScreen(state: AppState, vaultId: String) {
             ask = null
             state.run("Asking the server…") {
                 val keys = withContext(Dispatchers.IO) { open.lookUp(who) }
+                // 5.0 shares only post-quantum (DESIGN-PQC.md §14 item 7): said before the fingerprint is compared.
+                if (!keys.fingerprintV2) throw SyncError(AccountSync.noPqKeys(keys.username))
                 ask = MemberAsk.Fingerprint(keys, role)
             }
         }
-        is MemberAsk.Fingerprint -> FingerprintDialog(q.keys, sharing = q.role != null, { ask = null }) {
+        is MemberAsk.Fingerprint -> FingerprintDialog(q.keys, open.fingerprintNote(q.keys), sharing = q.role != null,
+            { ask = null }) {
             ask = null
             if (q.role != null) step("Sharing…") {
                 open.share(vaultId, q.keys, q.role)
@@ -187,12 +174,6 @@ fun MembersScreen(state: AppState, vaultId: String) {
             "The vault is synced first." + unchecked(), "Change key", danger = false, { ask = null }) {
             ask = null
             step("Changing the key…") { open.changeKey(vaultId) }
-        }
-        MemberAsk.Upgrade -> ConfirmDialog("Upgrade to post-quantum", "Give “$name” a new, post-quantum protected " +
-            "key?\n\nThis is Change key: every member gets the new key with their next sync. The vault is synced " +
-            "first." + unchecked(), "Upgrade", danger = false, { ask = null }) {
-            ask = null
-            step("Upgrading the key…") { open.changeKey(vaultId) }
         }
     }
 }
@@ -238,7 +219,8 @@ private fun AddPersonDialog(vaultName: String, dismiss: () -> Unit, go: (String,
 
 /** The one check that keeps a dishonest server out: they read their fingerprint, and it must be this one. */
 @Composable
-private fun FingerprintDialog(keys: AccountSync.ContactKeys, sharing: Boolean, dismiss: () -> Unit, yes: () -> Unit) {
+private fun FingerprintDialog(keys: AccountSync.ContactKeys, note: String, sharing: Boolean, dismiss: () -> Unit,
+                              yes: () -> Unit) {
     val who = keys.username
     val changed = keys.status == "changed"
     AlertDialog(
@@ -255,10 +237,9 @@ private fun FingerprintDialog(keys: AccountSync.ContactKeys, sharing: Boolean, d
                     "Go on only if $who confirms the fingerprint below.", style = Type.small, color = Look.c.danger)
             }
             if (keys.pqWarning.isNotEmpty()) {
-                // Never trusted: the share (if any) is classic, as for an account without post-quantum keys.
+                // Never trusted: as for an account without post-quantum keys, which SecretSpace 5.0 does not share with.
                 Gap(Sp.s)
-                Text(keys.pqWarning + " The vault key goes to them the classic way.", style = Type.small,
-                    color = Look.c.warn)
+                Text(keys.pqWarning, style = Type.small, color = Look.c.warn)
             }
             Gap(Sp.m)
             SectionLabel("$who's fingerprint must be")
@@ -266,6 +247,8 @@ private fun FingerprintDialog(keys: AccountSync.ContactKeys, sharing: Boolean, d
             Gap(Sp.s)
             Muted(if (sharing) "If it is different, stop: the vault's key would go to someone else."
                 else "If it is different, do not trust changes shown under this name.", style = Type.caption)
+            Gap(Sp.xs)
+            Muted(note, style = Type.caption)
         } },
         confirmButton = { MainButton(if (sharing) "It matches — share" else "It matches", yes) },
         dismissButton = { QuietButton("It is different", dismiss) },

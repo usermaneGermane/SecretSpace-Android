@@ -303,7 +303,7 @@ class Account internal constructor(
     private val vaultsFolder get() = File(store.accountDir(username), AccountStore.VAULTS_DIR)
     private val personalKey = ac.unb64(keyset["personal_vault_key"], "vault key")
 
-    val fingerprint: String get() = ac.accountFingerprint(ac.publicKeyOf(keyset), ac.signingKeyOf(keyset))
+    val fingerprint: String get() = ac.ownFingerprint(keyset)
     val signingKey: String get() = ac.b64(ac.signingKeyOf(keyset))
     val secretKeyText: String get() = ac.formatSecretKey(secret)
 
@@ -362,21 +362,44 @@ class Account internal constructor(
     fun mldsaKeyFor(name: String): ByteArray? =
         if (name == username) ac.mldsaPublicOf(keyset) else contact(name)?.mldsaPublic
 
-    // -- post-quantum protection (DESIGN-PQC.md, owner decision D1) ----------
-    /** Settings -> "Post-quantum protection": off unless the user turns it on (step 1: when every device is updated). */
-    val pqEnabled: Boolean get() = info.flag("pq_on")
+    // -- post-quantum protection (DESIGN-PQC.md §14: always on from 5.0) ------
+    /**
+     * Always on from SecretSpace 5.0: the 1.1 - 1.3 Settings switch is gone.
+     * An account file that still says ``pq_on: false`` reads the same; the
+     * field is left as it is and no longer means anything.
+     */
+    val pqEnabled: Boolean get() = true
 
-    fun setPqEnabled(on: Boolean) = writeInfo(info.with("pq_on" to JsonPrimitive(on)))
-
-    /** Has the account's server got its post-quantum keys (seen in /v2/me)? */
+    /**
+     * Has the account's server got its post-quantum keys (seen in /v2/me)?
+     * (Whether the own vault keys must carry their post-quantum signature
+     * goes by [pqKeysSeen], which never goes back.)
+     */
     val pqPublished: Boolean get() = info.flag("pq_published")
 
     fun setPqPublished(published: Boolean) {
-        if (pqPublished != published) writeInfo(info.with("pq_published" to JsonPrimitive(published)))
+        if (pqPublished != published || (published && !pqKeysSeen)) {
+            var fresh = info.with("pq_published" to JsonPrimitive(published))
+            if (published) fresh = fresh.with("pq_keys_seen" to JsonPrimitive(true))
+            writeInfo(fresh)
+        }
     }
 
-    /** May a vault key be wrapped to this account post-quantum? Its switch is on and its keys are on its server. */
-    val pqReady: Boolean get() = pqEnabled && pqPublished
+    /**
+     * Has this device ever seen the account's PQ keys on its server? It stays
+     * so (only another server forgets it), so a server that later hides or
+     * swaps the keys cannot reopen the back-fill window in which the
+     * account's own vault keys are taken on Ed25519 alone (AccountSync.checkKey).
+     */
+    val pqKeysSeen: Boolean get() = info.flag("pq_keys_seen")
+
+    /**
+     * Does this account wrap, sign and seal post-quantum? Always from 5.0
+     * (BouncyCastle's ML-KEM / ML-DSA are always here): the keys are derived
+     * from the keyset, so they need nothing published to be used (they are
+     * published at the next sync).
+     */
+    val pqReady: Boolean get() = true
 
     /**
      * A vault key wrapped to this account's own keys: hybrid when ``pq``
@@ -546,7 +569,7 @@ class Account internal constructor(
                 "wrap_kinds")
             fresh = fresh.with("vaults" to JsonObject(extra().mapValues { (_, record) ->
                 JsonObject((record as? JsonObject ?: JsonObject(emptyMap())).filterKeys { it !in serverOnly })
-            })).without("pq_published")                // that server had the PQ keys
+            })).without("pq_published").without("pq_keys_seen")     // that server had the PQ keys
         }
         writeInfo(fresh)
     }

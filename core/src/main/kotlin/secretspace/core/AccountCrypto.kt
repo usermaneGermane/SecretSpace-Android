@@ -554,16 +554,41 @@ object AccountCrypto {
             ?: throw CryptoError("This shared vault key was not made for this account and vault.")
     }
 
-    /** Six groups of four digits, read aloud before the first share. */
-    fun fingerprint(publicKey: ByteArray): String {
-        val digest = sha256(NOW.label("fingerprint"), publicKey)
-        val digits = BigInteger(1, digest.copyOf(12)).mod(BigInteger.TEN.pow(24))
-            .toString().padStart(24, '0')
-        return digits.chunked(4).joinToString(" ")
-    }
+    private fun digits(digest: ByteArray): String =
+        BigInteger(1, digest.copyOf(12)).mod(BigInteger.TEN.pow(24)).toString().padStart(24, '0')
+            .chunked(4).joinToString(" ")
 
-    fun accountFingerprint(publicKey: ByteArray, signingKey: ByteArray): String =
-        fingerprint(publicKey + signingKey)
+    /** Six groups of four digits, read aloud before the first share. */
+    fun fingerprint(publicKey: ByteArray): String = digits(sha256(NOW.label("fingerprint"), publicKey))
+
+    /**
+     * SecretSpace 5.0 (DESIGN-PQC.md §14 item 6): SHA-256 over
+     * label("fingerprint v2") + X25519 + Ed25519 + ML-KEM-768 + ML-DSA-65
+     * public keys, in the same 6 x 4 digits.
+     */
+    fun fingerprintV2(publicKey: ByteArray, signingKey: ByteArray, mlkemPublic: ByteArray,
+                      mldsaPublic: ByteArray): String =
+        digits(sha256(NOW.label("fingerprint v2"), publicKey + signingKey + mlkemPublic + mldsaPublic))
+
+    /**
+     * The fingerprint two people compare before the first share: it covers
+     * all of an account's public keys, so one check vouches for the keys a
+     * vault key is wrapped to *and* the keys the account signs with.
+     *
+     * From 5.0 on it is [fingerprintV2], over the post-quantum keys too. An
+     * account without post-quantum keys (an app that never published them)
+     * still has the first one, over X25519 + Ed25519, which is also what that
+     * older app shows.
+     */
+    fun accountFingerprint(publicKey: ByteArray, signingKey: ByteArray, mlkemPublic: ByteArray? = null,
+                           mldsaPublic: ByteArray? = null): String =
+        if (mlkemPublic != null && mldsaPublic != null && mlkemPublic.isNotEmpty() && mldsaPublic.isNotEmpty()) {
+            fingerprintV2(publicKey, signingKey, mlkemPublic, mldsaPublic)
+        } else fingerprint(publicKey + signingKey)
+
+    /** This account's fingerprint as its owner reads it out: version 2 (the post-quantum keys come from the keyset). */
+    fun ownFingerprint(keyset: Map<String, String>): String =
+        accountFingerprint(publicKeyOf(keyset), signingKeyOf(keyset), mlkemPublicOf(keyset), mldsaPublicOf(keyset))
 
     // ---------------------------------------------------------------- signing
     private fun signingPrivate(keyset: Map<String, String>) =
