@@ -1,10 +1,11 @@
 # SecretSpace for Android
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 1.2: everything the PC app
+a password manager with its own sync server. **Version 1.3: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 1.2: [post-quantum signatures on vault keys](#new-in-12-post-quantum-signatures-on-vault-keys);
+apps. New in 1.3: [post-quantum seals on the change log](#new-in-13-post-quantum-seals-on-the-change-log);
+in 1.2: [post-quantum signatures on vault keys](#new-in-12-post-quantum-signatures-on-vault-keys);
 in 1.1: [post-quantum protection](#new-in-11-post-quantum-protection).**
 
 It opens the same accounts and vaults as the apps for
@@ -39,6 +40,28 @@ on your own network. The iPhone app is a separate project.
 | 17. 1.0.0: the first stable release, after the owner's test on a real phone (30 Nov 2026) | done (1.0.0) |
 | 18. Post-quantum protection, step 1: the switch, hybrid vault keys, the Members marks, Upgrade to post-quantum | done (1.1.0) |
 | 19. Post-quantum signatures on vault keys (step 2a): ML-DSA-65 next to Ed25519, checked, back-filled | done (1.2.0) |
+| 20. Post-quantum seals on the change log (step 2b): one ML-DSA-65 seal per sync, the mark in Activity | done (1.3.0) |
+
+## New in 1.3: post-quantum seals on the change log
+
+The same as SecretSpace 4.17 on the PC, and it works together with it.
+
+Every line of a vault's **Activity** is signed by the account that made it
+(Ed25519), so nobody can write a line under someone else's name. With
+**Post-quantum protection** on, your lines now also get a **seal**: at each
+sync, one **ML-DSA-65** signature over all of your lines that are not
+sealed yet (their ids and a hash of exactly what each line says).
+
+- In a vault's **Activity**, a line checked by its author's seal shows
+  **· post-quantum** next to it. For another member's lines that needs their
+  checked post-quantum keys on this phone: **Check signatures** fetches them.
+- A seal that does not check out is ignored, and Activity says so under the
+  list; it never makes a line look forged. Whether a line is genuine is
+  still decided by its own signature.
+- One seal per sync, not one signature per line: about 4.4 KB per seal, at
+  most 200 seals per vault, and a seal goes once none of its lines is left
+  in the log. An older SecretSpace keeps the seals as they are.
+- Nothing changes on the server: the seals travel inside the encrypted vault.
 
 ## New in 1.2: post-quantum signatures on vault keys
 
@@ -268,6 +291,14 @@ cryptography, sync), tested on a PC without a phone.
   `key_sig_pq` signatures with the PC's `verify_pq`. The lab test
   (`PqSign2Test`) writes, checks and back-fills them against the real
   server, and plays a dishonest server by editing its files.
+- **Post-quantum seals** (1.3): the PC's `pq_change_seals` group is added
+  the same way: its signed lines and their hashes, and seals that must
+  check (or must not: another author, a changed name, line hash or
+  signature byte, an id that is not its signature's hash, another
+  account's key), every seal message byte for byte. `check_on_pc.py`
+  checks seals made on the phone with the PC's `changelog` code. The lab
+  test (`PqSealsTest`) has PCs and the phone seal and sync the same vaults,
+  each checking the other's seals.
 - `tools/lab_server.py` starts a real SecretSpace Server over HTTPS and fills
   it **with the PC app's own code**: an account with a personal vault, a
   second vault, and a vault another account shares with it. The Kotlin

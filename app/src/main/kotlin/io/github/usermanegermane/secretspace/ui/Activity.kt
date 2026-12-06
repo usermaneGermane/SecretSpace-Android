@@ -28,7 +28,8 @@ fun ActivityScreen(state: AppState, vaultId: String) {
     @Suppress("UNUSED_VARIABLE") val redraw = state.version
     val name = open.account.vaultFile(vaultId).name
     val rows = open.activity(vaultId)
-    val unknown = rows.filter { it.state == Changelog.UNKNOWN }.map { it.by }.toSet()
+    val unknown = open.sealedWithoutKeys(vaultId) + rows.filter { it.state == Changelog.UNKNOWN }.map { it.by }
+    val ignored = if (rows.isNotEmpty()) open.ignoredSeals(vaultId) else emptyList()
     val owner = open.account.vaultRole(vaultId) == AccountStore.ROLE_OWNER
     Page("Activity in “$name”", { state.screen = Screen.Vault }) {
         Body {
@@ -39,7 +40,9 @@ fun ActivityScreen(state: AppState, vaultId: String) {
             rows.forEach { row ->
                 Card(padding = Sp.m) {
                     Text(Times.long(row.at), style = Type.caption, color = Look.c.muted)
-                    Text("${row.by} ${row.what}", style = Type.body, color = when (row.state) {
+                    // "· post-quantum": also checked by the author's ML-DSA-65 seal (step 2b)
+                    val mark = if (row.pq && row.state == Changelog.OK) "  · post-quantum" else ""
+                    Text("${row.by} ${row.what}$mark", style = Type.body, color = when (row.state) {
                         Changelog.BAD -> Look.c.danger
                         Changelog.UNKNOWN -> Look.c.warn
                         else -> Look.c.text
@@ -52,6 +55,11 @@ fun ActivityScreen(state: AppState, vaultId: String) {
                     }
                 }
                 Gap(Sp.xs)
+            }
+            if (ignored.isNotEmpty()) {
+                Gap(Sp.s)
+                Muted("${ignored.size} post-quantum seal(s) by ${ignored.map { it.by }.toSortedSet().joinToString(", ")} " +
+                    "did not check out and were ignored. The lines above are judged by their own signatures.")
             }
             if (unknown.isNotEmpty() && open.account.server != null) {
                 Gap()

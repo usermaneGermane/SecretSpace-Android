@@ -77,6 +77,24 @@ class ExportForPcTest {
                         }
                     }
                 }))
+                // step 2b: a change log signed here and its post-quantum seals (two syncs' worth)
+                val vaultHex = ac.newVaultId().toHex()
+                val lines = (0 until 3).map { n ->
+                    val line: Obj = linkedMapOf("id" to ac.randomBytes(8).toHex(), "at" to "2026-12-06T09:0$n:00+00:00",
+                        "by" to user, "action" to Changelog.EDITED, "entry" to "e$n", "title" to "Bänk ✓ $n",
+                        "fields" to mutableListOf<Any?>("password", "notes"), "count" to 0L, "sig" to "",
+                        "v" to ac.NOW.number.toLong())
+                    line["sig"] = ac.sign(keyset, Changelog.message(vaultHex, line))
+                    line
+                }
+                val first = Changelog.makeSeal(keyset, vaultHex, user, lines.take(2))!!
+                val second = Changelog.makeSeal(keyset, vaultHex, user, lines, listOf(first))!!
+                put("change_log", buildJsonObject {
+                    put("vault_hex", vaultHex)
+                    put("lines", Py.json(lines.map { LinkedHashMap(it).apply { put("hash", Changelog.lineHash(vaultHex, it)) } }))
+                    put("seals", Py.json(listOf(first, second)))
+                    put("messages", JsonArray(listOf(first, second).map { JsonPrimitive(ac.b64(Changelog.sealMessage(vaultHex, it))) }))
+                })
             }
         }
         File("build/android-pq-made.json").writeText(JsonObject(mapOf("accounts" to JsonArray(accounts))).toString(),
