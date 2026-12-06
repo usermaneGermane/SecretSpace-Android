@@ -624,6 +624,23 @@ class PqSign2Test {
         assertEquals("", pqSigOf(vault, dave))
     }
 
+    /** Step 2b's fix on the PC (DESIGN-PQC.md §13), held here too: a listed copy whose wrapped key is junk is skipped. */
+    @Test fun backFillSkipsAListedCopyWithAJunkWrappedKey() {
+        needLab()
+        val (a, vault, names) = sharedBeforePq(40)
+        val (me, dave, erin) = names
+        val liar = Stand(members = { listing ->
+            eachMember(listing) { m ->
+                if (m.text("username") != dave) m
+                else JsonObject(m + ("signed" to JsonObject(m["signed"]!!.jsonObject + ("wrapped_key" to JsonPrimitive("not base64 !")))))
+            }
+        })
+        a.setPqProtection(true)
+        session(a, liar) { AccountSync.reconcileVaults(a.account, it) }   // does not stop
+        assertEquals(listOf(me, erin).sorted(), liar.posted())
+        assertEquals("", pqSigOf(vault, dave))
+    }
+
     @Test fun theOwnCopyIsSignedOnlyFromWhatThisDeviceHolds() {
         needLab()
         val (a, vault, names) = sharedBeforePq(23)

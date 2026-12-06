@@ -13,7 +13,17 @@ import secretspace.core.Py.text
  */
 object Merge {
     val CONTENT_FIELDS = listOf("site", "username", "password", "notes", "totp", "url", "archived_at")
-    val KNOWN_VAULT_KEYS = setOf("accounts", "sync", "changes", "base_origin", "archive_purge_days", Entries.NEEDS_KEY)
+    /**
+     * The top-level keys of a vault this version looks after itself; any other
+     * was written by a newer SecretSpace (see mergeExtra). The change log
+     * ("changes") and its post-quantum seals ("change_seals", 1.3) are merged
+     * by VaultSync on their own rules; an app from before 1.3 keeps
+     * "change_seals" as a key it does not know. (Settable here only so a test
+     * can play an older app, as the PC's tests monkeypatch it.)
+     */
+    var KNOWN_VAULT_KEYS: Set<String> = setOf("accounts", "sync", "changes", "change_seals", "base_origin",
+        "archive_purge_days", Entries.NEEDS_KEY)
+        internal set
     const val KEEP_LOCAL = "local"
     const val KEEP_REMOTE = "remote"
     const val KEEP_BOTH = "both"

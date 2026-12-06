@@ -354,6 +354,14 @@ class Account internal constructor(
     fun signingKeyFor(name: String): ByteArray? =
         if (name == username) ac.signingKeyOf(keyset) else contact(name)?.signingKey
 
+    /**
+     * The ML-DSA-65 key to check ``name``'s post-quantum seals with
+     * (Changelog.pqChecked), or null: this account's own, or a contact's that
+     * was stored once its signatures checked out.
+     */
+    fun mldsaKeyFor(name: String): ByteArray? =
+        if (name == username) ac.mldsaPublicOf(keyset) else contact(name)?.mldsaPublic
+
     // -- post-quantum protection (DESIGN-PQC.md, owner decision D1) ----------
     /** Settings -> "Post-quantum protection": off unless the user turns it on (step 1: when every device is updated). */
     val pqEnabled: Boolean get() = info.flag("pq_on")

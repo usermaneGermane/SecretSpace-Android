@@ -262,19 +262,45 @@ class OpenAccount(val account: Account) {
     }
 
     // ------------------------------------------------------------------ activity (the PC's Activity window)
-    class ActivityRow(val at: String, val by: String, val what: String, val state: String)
+    /**
+     * One line of Activity. ``state``: Changelog.OK / BAD / UNKNOWN (Ed25519,
+     * which alone decides); ``pq``: a post-quantum seal by the line's author
+     * checks it too (Changelog.pqChecked; DESIGN-PQC.md §13).
+     */
+    class ActivityRow(val at: String, val by: String, val what: String, val state: String, val pq: Boolean = false)
 
-    /** The vault's change log, newest first (the last 200), each line's signature checked. */
+    /** The vault's change log, newest first (the last 200), each line's signature checked (sharing_ui.activity_rows). */
     fun activity(vaultId: String): List<ActivityRow> {
         val hex = account.vaultFile(vaultId).hex
+        val seals = Changelog.sealsOf(data[vaultId])
+        val keys = mutableMapOf<String, ByteArray?>()
         return Changelog.linesOf(data[vaultId]).takeLast(ACTIVITY_SHOWN).reversed().map { line ->
             val by = Py.text(line, "by")
+            val pq = seals.isNotEmpty() &&
+                Changelog.pqChecked(line, seals, hex, keys.getOrPut(by) { account.mldsaKeyFor(by) })
             ActivityRow(Py.text(line, "at"), by, Changelog.describe(line),
-                Changelog.check(line, hex, account.signingKeyFor(by)))
+                Changelog.check(line, hex, account.signingKeyFor(by)), pq)
         }
     }
 
-    /** Fetch the keys of people this phone has not met, so their lines can be checked (not marked as compared). */
+    /** The post-quantum seals that did not check out, for a note (sharing_ui.ignored_seals). They are ignored; a line is never bad for it. */
+    fun ignoredSeals(vaultId: String): List<Changelog.SealProblem> {
+        val vault = data[vaultId]
+        return Changelog.sealProblems(Changelog.linesOf(vault), Changelog.sealsOf(vault),
+            account.vaultFile(vaultId).hex) { account.mldsaKeyFor(it) }
+    }
+
+    /** Authors with seals in this vault whose post-quantum keys this phone does not hold yet: Check signatures fetches them. */
+    fun sealedWithoutKeys(vaultId: String): Set<String> =
+        Changelog.sealsOf(data[vaultId]).map { it["by"] as String }.filterTo(linkedSetOf()) {
+            it != account.username && account.contact(it) != null && account.mldsaKeyFor(it) == null
+        }
+
+    /**
+     * Fetch the keys of people this phone has not met, so their lines can be
+     * checked (not marked as compared), and the post-quantum keys of known
+     * people who published them since, so their seals can be.
+     */
     fun fetchKeys(names: Collection<String>) = AccountSync.sharing(account) { server ->
         for (who in names) {
             val keys = try {
@@ -283,6 +309,7 @@ class OpenAccount(val account: Account) {
                 continue                                // no such account any more
             }
             if (keys.status == "new") AccountSync.trustContact(account, keys, false)
+            else AccountSync.notePqKeys(account, keys)   // a known contact's PQ keys, for their seals
         }
     }
 

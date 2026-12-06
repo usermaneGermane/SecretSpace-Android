@@ -172,6 +172,260 @@ object Changelog {
 
     var lineId: () -> String = { ac.randomBytes(8).toHex() }
 
+    // ------------------------------------------------------------------ post-quantum seals (DESIGN-PQC.md §13, step 2b)
+    // One ML-DSA-65 signature per line would add up to 4.4 MB to a vault of
+    // 1000 lines. Instead an author SEALS a batch of their own lines: a seal
+    // lists each line's id with the hash of what its Ed25519 signature covers,
+    // and carries one ML-DSA-65 signature over that list. Per-line Ed25519
+    // stays exactly as it is, and still alone decides OK / BAD in step 2b.
+
+    /** The vault's top-level key holding the seals. An app from before 1.3 keeps it as a key it does not know. */
+    const val SEALS_KEY = "change_seals"
+
+    /** Seals kept per vault, oldest dropped first. */
+    const val SEALS_LIMIT = 200
+
+    private val SEAL_ID = Regex("[0-9a-f]{16}")
+    private val HASH = Regex("[0-9a-f]{64}")
+    private val B64 = Regex("[A-Za-z0-9+/]*={0,2}")
+
+    /** base64 of a 3309-byte ML-DSA-65 signature is 4412 characters. */
+    private const val SIG_PQ_CHARS = 4500
+
+    /**
+     * Results of ML-DSA checks already made, by what was checked. A check
+     * always gives the same answer, and there may be 200 seals to look at
+     * every time Activity or a sync looks.
+     */
+    private val CHECKED = HashMap<String, Boolean>()
+    private const val CHECKED_LIMIT = 4096
+
+    private fun pyLen(s: String) = s.codePointCount(0, s.length)
+
+    /** Python's ``<`` on str: by code point, not by UTF-16 unit. */
+    private fun pyCompare(a: String, b: String): Int {
+        var i = 0
+        var j = 0
+        while (i < a.length && j < b.length) {
+            val x = a.codePointAt(i)
+            val y = b.codePointAt(j)
+            if (x != y) return x.compareTo(y)
+            i += Character.charCount(x)
+            j += Character.charCount(y)
+        }
+        return (a.length - i).compareTo(b.length - j)
+    }
+
+    private val SEAL_ORDER = Comparator<Obj> { a, b ->
+        pyCompare(a["at"] as String, b["at"] as String).takeIf { it != 0 }
+            ?: pyCompare(a["id"] as String, b["id"] as String)
+    }
+
+    /** A stored seal in its one form, or null for junk. A seal is signed as a whole, so one bad part makes all of it junk. */
+    fun cleanSeal(raw: Any?): Obj? {
+        val seal = raw as? Map<*, *> ?: return null
+        val sealId = seal["id"]
+        val by = seal["by"]
+        val at = seal["at"]
+        val covers = seal["covers"]
+        val sig = seal["sig_pq"]
+        if (!(sealId is String && SEAL_ID.matches(sealId) &&
+                by is String && pyLen(by) in 1..64 &&
+                at is String && pyLen(at) in 1..40 &&
+                sig is String && pyLen(sig) in 1..SIG_PQ_CHARS &&
+                covers is List<*> && covers.size in 1..CHANGES_LIMIT)
+        ) return null
+        val pairs = mutableListOf<Any?>()
+        for (pair in covers) {
+            if (!(pair is List<*> && pair.size == 2 &&
+                    pair[0] is String && pyLen(pair[0] as String) in 1..32 &&
+                    pair[1] is String && HASH.matches(pair[1] as String))
+            ) return null
+            pairs.add(mutableListOf<Any?>(pair[0], pair[1]))
+        }
+        // Content-addressed: the id is the hash of the seal's own signature, so
+        // a seal cannot take another's id with a signature of its own.
+        if (sealId != sealIdOf(sig)) return null
+        return linkedMapOf("id" to sealId, "by" to by, "at" to at, "covers" to pairs, "sig_pq" to sig)
+    }
+
+    /**
+     * A seal's id: the first 16 hex of SHA-256 over the raw bytes of its
+     * ``sig_pq``, or null when that is not base64 as Python's
+     * ``b64decode(validate=True)`` reads it (alphabet, padding, length).
+     */
+    fun sealIdOf(sigPq: String): String? {
+        if (!B64.matches(sigPq) || sigPq.length % 4 != 0) return null
+        val raw = try {
+            java.util.Base64.getDecoder().decode(sigPq)
+        } catch (e: IllegalArgumentException) {
+            return null
+        }
+        return ac.sha256(raw).toHex().substring(0, 16)
+    }
+
+    /** A cleaned seal as one string: two copies are the same seal when these are equal. */
+    fun sealKey(seal: Map<String, Any?>): String = Py.dumps(seal, sortKeys = true, compact = true)
+
+    /** A vault's seals as stored, cleaned (junk dropped), oldest first. Not trimmed against the log: [mergeSeals] does that. */
+    fun sealsOf(data: Map<String, Any?>?): List<Obj> =
+        (data?.get(SEALS_KEY) as? List<*> ?: emptyList<Any?>()).mapNotNull { cleanSeal(it) }.sortedWith(SEAL_ORDER)
+
+    /** What a seal lists for a line: SHA-256 of the line's signed message. */
+    fun lineHash(vaultHex: String, line: Map<String, Any?>): String = ac.sha256(message(vaultHex, line)).toHex()
+
+    /**
+     * What a seal's ML-DSA-65 signature covers: the vault, the seal's author
+     * and time, and every (line id, line hash) it lists. Not its id, which is
+     * made from the signature ([sealIdOf]).
+     */
+    fun sealMessage(vaultHex: String, seal: Map<String, Any?>): ByteArray {
+        val label = String(ac.NOW.label("change seal"), Charsets.US_ASCII)
+        val covers = (seal["covers"] as List<*>).map { (it as List<*>).toList() }
+        return Py.dumps(listOf(label, vaultHex, seal["by"], seal["at"], covers), compact = true)
+            .toByteArray(Charsets.US_ASCII)
+    }
+
+    /** Does ``seal`` carry a good ML-DSA-65 signature by ``mldsaKey`` (the author's checked key) for this vault? Never throws. */
+    fun sealValid(seal: Any?, vaultHex: String, mldsaKey: ByteArray?): Boolean {
+        val clean = cleanSeal(seal) ?: return false
+        if (mldsaKey == null || mldsaKey.isEmpty()) return false
+        val text = sealMessage(vaultHex, clean)
+        val sig = clean["sig_pq"] as String
+        val what = ac.sha256(mldsaKey + "|".toByteArray() + text + "|".toByteArray() +
+            sig.toByteArray(Charsets.US_ASCII)).toHex()
+        synchronized(CHECKED) { CHECKED[what] }?.let { return it }
+        val found = ac.verifyPq(mldsaKey, text, sig)
+        synchronized(CHECKED) {
+            if (CHECKED.size >= CHECKED_LIMIT) CHECKED.clear()
+            CHECKED[what] = found
+        }
+        return found
+    }
+
+    /**
+     * The seals of several copies of a vault, each once, oldest first. Ids are
+     * content-addressed (a seal whose id is not the hash of its own signature
+     * is junk, dropped by [cleanSeal]); copies are united on the WHOLE seal, so
+     * a doctored copy that reuses a genuine seal's signature, and so its id,
+     * is kept beside it and can never displace it. A seal is kept while it
+     * lists at least one line still in ``log`` (the merged log); of those the
+     * newest [SEALS_LIMIT] stay. Deterministic, like [merge].
+     */
+    fun mergeSeals(vararg lists: List<Any?>?, log: List<Any?>?): List<Obj> {
+        val live = (log ?: emptyList()).mapNotNull { clean(it)?.get("id") }.toSet()
+        val found = linkedMapOf<String, Obj>()
+        for (seals in lists) for (raw in seals ?: emptyList()) {
+            val seal = cleanSeal(raw) ?: continue
+            found.putIfAbsent(sealKey(seal), seal)              // exact duplicates: once
+        }
+        val kept = found.entries.filter { (_, s) -> (s["covers"] as List<*>).any { (it as List<*>)[0] in live } }
+            .sortedWith { a, b ->
+                SEAL_ORDER.compare(a.value, b.value).takeIf { it != 0 } ?: pyCompare(a.key, b.key)
+            }.map { it.value }
+        return kept.takeLast(SEALS_LIMIT)
+    }
+
+    /**
+     * ``username``'s lines (cleaned) that no seal of theirs covers yet: what
+     * their next seal lists. Only lines whose Ed25519 signature is this
+     * keyset's own count -- a line someone else wrote under this name is
+     * never vouched for -- and only seals whose ML-DSA signature is this
+     * keyset's own count as covering (one forged under this name would
+     * otherwise keep lines from ever being sealed).
+     */
+    fun unsealed(keyset: Map<String, String>, vaultHex: String, username: String, lines: List<Any?>?,
+                 seals: List<Any?>? = null): List<Obj> {
+        val signing = ac.signingKeyOf(keyset)
+        val mldsa = ac.mldsaPublicOf(keyset)
+        val covered = mutableSetOf<Any?>()
+        for (raw in seals ?: emptyList()) {
+            val seal = cleanSeal(raw) ?: continue
+            if (seal["by"] == username && sealValid(seal, vaultHex, mldsa)) {
+                (seal["covers"] as List<*>).forEach { covered += (it as List<*>)[0] }
+            }
+        }
+        val pending = mutableListOf<Obj>()
+        for (raw in lines ?: emptyList()) {
+            val line = clean(raw) ?: continue
+            if (line["by"] != username || line["id"] in covered) continue
+            if (check(line, vaultHex, signing) == OK) pending += line
+        }
+        return pending.takeLast(CHANGES_LIMIT)
+    }
+
+    /**
+     * One new seal by ``username`` over their lines in ``lines`` that none of
+     * their ``seals`` covers yet ([unsealed]), or null when there are none.
+     * The caller decides whether the account seals at all (its post-quantum
+     * protection is ready).
+     */
+    fun makeSeal(keyset: Map<String, String>, vaultHex: String, username: String, lines: List<Any?>?,
+                 seals: List<Any?>? = null): Obj? {
+        val pending = unsealed(keyset, vaultHex, username, lines, seals)
+        if (pending.isEmpty()) return null
+        val seal: Obj = linkedMapOf("by" to username, "at" to Entries.historyNow(),
+            "covers" to pending.map { mutableListOf<Any?>(it["id"], lineHash(vaultHex, it)) }.toMutableList<Any?>())
+        val sig = ac.signPq(keyset, sealMessage(vaultHex, seal))
+        return linkedMapOf("id" to sealIdOf(sig), "by" to seal["by"], "at" to seal["at"], "covers" to seal["covers"],
+            "sig_pq" to sig)
+    }
+
+    /**
+     * Is ``line`` post-quantum checked: does a seal by the SAME author list its
+     * id with the hash of its current message, and does that seal's signature
+     * verify with ``mldsaKey`` (the author's checked ML-DSA-65 key)? A seal
+     * that does not verify, or lists another hash, is simply not counted (see
+     * [sealProblems]); it never makes a line bad.
+     */
+    fun pqChecked(line: Any?, seals: List<Any?>?, vaultHex: String, mldsaKey: ByteArray?): Boolean {
+        if (mldsaKey == null || mldsaKey.isEmpty()) return false
+        val clean = clean(line) ?: return false
+        val want = listOf(clean["id"], lineHash(vaultHex, clean))
+        for (raw in seals ?: emptyList()) {
+            val seal = cleanSeal(raw) ?: continue
+            if (seal["by"] == clean["by"] && (seal["covers"] as List<*>).any { it == want } &&
+                sealValid(seal, vaultHex, mldsaKey)
+            ) return true
+        }
+        return false
+    }
+
+    /** A seal that was ignored: its id, its author, and why ("signature" or "line changed"). */
+    data class SealProblem(val id: String, val by: String, val why: String)
+
+    /**
+     * The seals that were ignored, for a note on the screen: each seal whose
+     * author's ML-DSA key is known here (``keyFor`` gives it, or null) but
+     * whose signature does not verify, or which lists a line of this log with
+     * a hash that is not the line's.
+     */
+    fun sealProblems(lines: List<Any?>?, seals: List<Any?>?, vaultHex: String,
+                     keyFor: (String) -> ByteArray?): List<SealProblem> {
+        val byId = linkedMapOf<Any?, Obj>()
+        for (raw in lines ?: emptyList()) clean(raw)?.let { byId[it["id"]] = it }
+        val problems = mutableListOf<SealProblem>()
+        for (raw in seals ?: emptyList()) {
+            val seal = cleanSeal(raw) ?: continue
+            val by = seal["by"] as String
+            val key = keyFor(by)
+            if (key == null || key.isEmpty()) continue
+            if (!sealValid(seal, vaultHex, key)) {
+                problems += SealProblem(seal["id"] as String, by, "signature")
+                continue
+            }
+            for (pair in seal["covers"] as List<*>) {
+                val (lineId, digest) = pair as List<*>
+                val line = byId[lineId] ?: continue
+                if (line["by"] != by || lineHash(vaultHex, line) != digest) {
+                    problems += SealProblem(seal["id"] as String, by, "line changed")
+                    break
+                }
+            }
+        }
+        return problems
+    }
+
     // ------------------------------------------------------------------ for the screen
     private val FIELD_LABELS = mapOf("site" to "name", "username" to "username", "password" to "password",
         "notes" to "notes", "totp" to "2FA", "url" to "web address")
