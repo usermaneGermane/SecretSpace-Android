@@ -1,10 +1,11 @@
 # SecretSpace for Android
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 5.1.1: everything the PC app
+a password manager with its own sync server. **Version 5.1.2: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 5.1.1: [each vault's short id](#new-in-511-each-vaults-short-id),
+apps. New in 5.1.2: [a link to the server's admin page](#new-in-512-open-server-admin-page);
+in 5.1.1: [each vault's short id](#new-in-511-each-vaults-short-id),
 as the server's admin page lists it; in 5.0: [post-quantum only](#secretspace-50-post-quantum-only), with
 the same version number as every other SecretSpace app and server; before that,
 in 1.3: [post-quantum seals on the change log](#new-in-13-post-quantum-seals-on-the-change-log);
@@ -46,6 +47,23 @@ on your own network. The iPhone app is a separate project.
 | 20. Post-quantum seals on the change log (step 2b): one ML-DSA-65 seal per sync, the mark in Activity | done (1.3.0) |
 | 21. SecretSpace 5.0: post-quantum only, no switch, vaults upgrade themselves, fingerprint v2; one version for all apps | done (5.0.0) |
 | 22. Each server vault's short id on the Vaults screen, as on the server's admin page | done (5.1.1) |
+| 23. *Open server admin page* in Settings → Sync server, when the server has one | done (5.1.2) |
+
+## New in 5.1.2: Open server admin page
+
+**Settings → Sync server** now links to the server's own admin web page, as
+the Windows, Linux and iPhone apps 5.1.2 do. Each time the card shows, the
+app asks the server's `GET /health` (no login): only when the server lists
+the admin page (SecretSpace Server 5.1 and later) does the card show
+*Server admin* and **Open server admin page**, which opens
+`https://<your server>/admin` in the phone's browser. The page is on the
+same host as the sync address, on the port the server names (server 5.1.6
+and later; 443, left out of the address, when it names none). When the
+server's admin has turned the page off, the card says *The server's admin
+page is off* and shows no link. An account on this phone only, an older
+server, or one that cannot be reached shows nothing. Only an `https://`
+address is ever opened; the admin page asks for the server's admin password,
+which is not your master password.
 
 ## New in 5.1.1: each vault's short id
 

@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import secretspace.core.AccountServer
+import secretspace.core.AdminPage
 import secretspace.core.Disk.text
 import secretspace.core.AccountStore
 import secretspace.core.AccountSync
@@ -401,7 +402,49 @@ class AppState(private val context: Context) {
         }
     }
 
+    /** Settings -> Sync server: the server's admin web page (5.1.2, the iPhone's AdminPage), from its /health. */
+    var adminPage by mutableStateOf<AdminPage>(AdminPage.Hidden)
+        private set
+
+    /**
+     * Ask the account's server's `GET /health` (no login) whether it has an
+     * admin page and on which port; quietly: a server that cannot be reached
+     * shows no link.
+     */
+    fun checkAdminPage() {
+        adminPage = AdminPage.Hidden
+        val account = open ?: return
+        val url = account.account.server?.text("url") ?: return
+        scope.launch {
+            val found = try {
+                withContext(Dispatchers.IO) { AdminPage.from(url, AccountSync.serverFor(account.account).health()) }
+            } catch (e: Exception) {
+                AdminPage.Hidden
+            }
+            // only for the account still open, on the same server
+            if (open === account && account.account.server?.text("url") == url) adminPage = found
+        }
+    }
+
+    /** "Open server admin page": the link in the browser, only when it is https. */
+    fun openAdminPage(context: Context): Boolean {
+        val link = (adminPage as? AdminPage.Link)?.url?.takeIf { open?.account?.server != null }
+            ?.let { AdminPage.openable(it) }
+        if (link != null) {
+            try {
+                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(link))
+                    .addCategory(android.content.Intent.CATEGORY_BROWSABLE))
+                return true
+            } catch (e: android.content.ActivityNotFoundException) {
+                // no browser on this phone
+            }
+        }
+        say(if (adminPage == AdminPage.Off) AdminPage.OFF_TEXT else "Could not open the server's admin page")
+        return false
+    }
+
     fun lock() {
+        adminPage = AdminPage.Hidden
         question?.answer?.complete(null)
         question = null
         newPhrase = null

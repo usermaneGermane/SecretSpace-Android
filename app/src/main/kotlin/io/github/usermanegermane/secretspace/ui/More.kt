@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +42,7 @@ import io.github.usermanegermane.secretspace.Prefs
 import io.github.usermanegermane.secretspace.Biometric
 import io.github.usermanegermane.secretspace.Question
 import io.github.usermanegermane.secretspace.Screen
+import secretspace.core.AdminPage
 import secretspace.core.AppVersion
 import secretspace.core.Disk.text
 import secretspace.core.Merge
@@ -257,6 +259,7 @@ private fun ServerSettings(state: AppState) {
             QuietButton("Change address or certificate…", { state.screen = Screen.Connect })
             Gap(Sp.s)
             QuietButton("Stop syncing on this phone", { leaving = true })
+            AdminPageLink(state, server.text("url") ?: "")
         }
     }
     if (leaving) AlertDialog(
@@ -267,6 +270,32 @@ private fun ServerSettings(state: AppState) {
         confirmButton = { MainButton("Stop syncing", { leaving = false; state.disconnect() }) },
         dismissButton = { QuietButton("Cancel", { leaving = false }) },
     )
+}
+
+/**
+ * Settings -> Sync server -> Server admin (5.1.2, as on the iPhone and the
+ * PC): the server's own admin web page, linked only when its `GET /health`
+ * lists "admin-web"; asked each time the card shows.
+ */
+@Composable
+private fun AdminPageLink(state: AppState, url: String) {
+    val context = LocalContext.current
+    LaunchedEffect(state.open, url) { state.checkAdminPage() }
+    when (state.adminPage) {
+        is AdminPage.Link -> {
+            Rule()
+            Text("Server admin", style = Type.bodyBold, color = Look.c.text)
+            Muted("Accounts, vaults, sign-up and the log are managed on the server's own web page, " +
+                "with its admin password.", style = Type.caption)
+            LinkButton("Open server admin page", { state.openAdminPage(context) })
+        }
+        AdminPage.Off -> {
+            Rule()
+            Text("Server admin", style = Type.bodyBold, color = Look.c.text)
+            Muted(AdminPage.OFF_TEXT, style = Type.caption)
+        }
+        AdminPage.Hidden -> {}
+    }
 }
 
 /**
