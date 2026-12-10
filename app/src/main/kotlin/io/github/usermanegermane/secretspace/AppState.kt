@@ -330,12 +330,17 @@ class AppState(private val context: Context) {
         say(done)
     }
 
-    /** The fingerprint gave the password back; a wrong one (changed on another device) is forgotten. */
+    /**
+     * The fingerprint gave the password back. A wrong one (changed on another device and synced)
+     * is dropped, on this phone too, but unlocking with fingerprint stays on: the master password
+     * is asked for, and unlocking with it seals the new one (also for the next start). Any other
+     * error is shown, and the sealed copy kept.
+     */
     fun unlockWithFingerprint(username: String, password: String) = run("Unlocking…") {
         val account = try {
             withContext(Dispatchers.Default) { store.unlock(username, password) }
-        } catch (e: Exception) {
-            Biometric.forget(username)
+        } catch (e: CryptoError) {
+            Biometric.forget(context, username)
             throw IllegalStateException("The master password was changed. Enter the new one.")
         }
         opened(OpenAccount(account), password)

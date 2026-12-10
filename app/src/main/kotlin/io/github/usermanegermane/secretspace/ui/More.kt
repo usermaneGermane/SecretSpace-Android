@@ -378,9 +378,9 @@ private fun SecuritySettings(state: AppState) {
     Card {
         SectionLabel("Security")
         SwitchRow("Unlock with fingerprint", why ?: ((if (Biometric.pinAllowed) "Your fingerprint, face or the phone's " +
-            "PIN opens this account again after a lock — so can anyone who knows the phone's PIN." else "Your " +
-            "fingerprint opens this account again after a lock.") + " The master password is still needed each " +
-            "time SecretSpace starts."), on, on || why == null) { want ->
+            "PIN opens this account, also when SecretSpace starts — so can anyone who knows the phone's PIN." else
+            "Your fingerprint opens this account, also when SecretSpace starts.") + " The master password stays " +
+            "sealed to this phone's secure hardware, on this phone only."), on, on || why == null) { want ->
             if (!want) {
                 Biometric.turnOff(activity, username)
                 on = false
