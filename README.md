@@ -1,10 +1,11 @@
 # SecretSpace for Android
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 5.1.2: everything the PC app
+a password manager with its own sync server. **Version 5.1.3: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 5.1.2: [a link to the server's admin page](#new-in-512-open-server-admin-page);
+apps. New in 5.1.3: [fingerprint unlock right after the app starts](#new-in-513-fingerprint-unlock-right-after-the-app-starts);
+in 5.1.2: [a link to the server's admin page](#new-in-512-open-server-admin-page);
 in 5.1.1: [each vault's short id](#new-in-511-each-vaults-short-id),
 as the server's admin page lists it; in 5.0: [post-quantum only](#secretspace-50-post-quantum-only), with
 the same version number as every other SecretSpace app and server; before that,
@@ -48,6 +49,36 @@ on your own network. The iPhone app is a separate project.
 | 21. SecretSpace 5.0: post-quantum only, no switch, vaults upgrade themselves, fingerprint v2; one version for all apps | done (5.0.0) |
 | 22. Each server vault's short id on the Vaults screen, as on the server's admin page | done (5.1.1) |
 | 23. *Open server admin page* in Settings → Sync server, when the server has one | done (5.1.2) |
+| 24. Fingerprint / face / PIN unlock right after the app starts, not only after a lock | done (5.1.3) |
+
+## New in 5.1.3: fingerprint unlock right after the app starts
+
+With **Unlock with fingerprint** on for an account (Settings → Security),
+your fingerprint, face or the phone's PIN now opens it right after
+SecretSpace starts too, also when Android has closed the app in the
+background, not only after a lock; the iPhone app 5.1.3 does the same with
+Face ID. Until 5.1.2 the sealed master password lived in the app's memory
+only, so every start asked for the master password first.
+
+The master password is sealed to the account's key in the Android Keystore,
+as before (a random AES key wrapped with RSA-OAEP, the password under
+AES-GCM), and that sealed copy is now kept in a file in the app's
+`noBackupFilesDir`: private to the app, never in a cloud backup and never
+copied to another phone (the app turns backup off besides). The plain
+password is never written anywhere. Only the Keystore key opens the copy,
+after your fingerprint, face or PIN, and that key never leaves the phone's
+secure hardware.
+
+Locking keeps it. It is deleted when the feature is turned off, the account
+is removed from the phone, a fingerprint is added or the screen lock is
+reset (Android then invalidates the key), or when it turns out to hold an
+old master password (changed on another device and synced): then the app
+says *The master password was changed. Enter the new one.*, and unlocking
+with the new one seals that, so the fingerprint works again. Changing the
+master password on the phone replaces it. The unlock screen, and the
+autofill unlock, ask for the fingerprint by themselves once each time they
+appear (when the app is in front); after a cancel they wait for the button
+or the password.
 
 ## New in 5.1.2: Open server admin page
 
@@ -274,10 +305,11 @@ screen uses a colour of its own.
 
 
 - **Unlock with fingerprint** (Settings → Security), as Windows Hello on the
-  PC: after a lock your fingerprint, face or, from Android 11, the phone's PIN
-  opens the account again. The master password is still needed each time the
-  app starts: it is kept only in the app's memory, sealed to a key in the
-  phone's secure hardware that works only after the phone has checked you.
+  PC: your fingerprint, face or, from Android 11, the phone's PIN opens the
+  account after a lock and, from 5.1.3, right after the app starts. The
+  master password is kept sealed to a key in the phone's secure hardware that
+  works only after the phone has checked you (the sealed copy in the app's
+  no-backup folder, for this phone only).
   Adding a fingerprint to the phone turns it off again. Off until you turn
   it on.
 - **Autofill** (Settings → Security → Autofill): in other apps and browsers

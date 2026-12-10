@@ -37,6 +37,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import io.github.usermanegermane.secretspace.AppState
 import io.github.usermanegermane.secretspace.Biometric
 import io.github.usermanegermane.secretspace.R
@@ -147,7 +150,17 @@ class FillActivity : FragmentActivity() {
         val fingerprint = Biometric.canOpen(this, name)
         fun withFingerprint() = Biometric.unlock(this, name, { pw -> state.unlockWithFingerprint(name, pw) },
             { why -> if (why != null) state.say(why) })
-        LaunchedEffect(name) { if (fingerprint) withFingerprint() }
+        // Asked for by itself once, when this screen is in front: right after a cold start too, as
+        // the sealed password is kept on this phone (same app, same Keystore key). Not again after a cancel.
+        val phase by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+        val inFront = phase.isAtLeast(Lifecycle.State.RESUMED)
+        var asked by remember { mutableStateOf(false) }
+        LaunchedEffect(name, inFront) {
+            if (inFront && !asked && Biometric.canOpen(this@FillActivity, name)) {
+                asked = true
+                withFingerprint()
+            }
+        }
         Card {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Avatar(name, 40.dp)

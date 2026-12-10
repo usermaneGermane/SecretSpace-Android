@@ -40,6 +40,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import io.github.usermanegermane.secretspace.AppState
 import io.github.usermanegermane.secretspace.Biometric
 import io.github.usermanegermane.secretspace.R
@@ -91,8 +94,20 @@ fun UnlockScreen(state: AppState, username: String) {
         Biometric.unlock(activity, chosen, { pw -> state.away = false; state.unlockWithFingerprint(chosen, pw) },
             { why -> state.away = false; if (why != null) state.say(why) })
     }
-    // Ask at once, as the PC does with Windows Hello; the password stays there to type instead.
-    LaunchedEffect(chosen) { if (fingerprint && state.busy == null) withFingerprint() }
+    // Ask at once, as the PC does with Windows Hello -- also right after the app starts, once the
+    // app is in front (resumed). Once per appearance and account: a cancel (or the prompt's own
+    // pausing of the app) does not ask again; the button and the password stay there instead.
+    val phase by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val inFront = phase.isAtLeast(Lifecycle.State.RESUMED)
+    var askedFor by remember { mutableStateOf<String?>(null) }
+    val idle = state.busy == null
+    LaunchedEffect(chosen, inFront, idle) {
+        if (!inFront || askedFor == chosen || !idle) return@LaunchedEffect
+        if (Biometric.canOpen(activity, chosen)) {
+            askedFor = chosen
+            withFingerprint()
+        }
+    }
     LoginCard("Welcome back", if (accounts.size > 1) "Pick your account and enter its master password."
         else "Enter the master password of “$chosen”.") {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),

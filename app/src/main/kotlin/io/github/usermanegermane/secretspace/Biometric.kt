@@ -10,7 +10,9 @@ import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.fragment.app.FragmentActivity
+import java.io.File
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -23,21 +25,29 @@ import javax.crypto.spec.PSource
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Unlock again with a fingerprint, face or the phone's PIN -- the phone's
- * Windows Hello (the PC's hello.py), with the owner's rules: off until
- * turned on, per account; the master password once each time the app
- * starts; nothing written to disk that it could open.
+ * Unlock with a fingerprint, face or the phone's PIN -- the phone's Windows
+ * Hello (the PC's hello.py), with the owner's rules: off until turned on,
+ * per account; once on, it opens the account after a lock and also right
+ * after the app starts.
  *
  * How: a key pair in the Android Keystore whose private half only works
- * after the user proves themselves to the phone. After an unlock with the
- * master password, the password is sealed to the public half and kept in
- * this process's memory only; a fingerprint later opens it again. When
- * the app's process ends the sealed copy is gone, so the next start asks
- * for the master password. Enrolling a new fingerprint makes the key
- * useless (Android invalidates it), and the password is asked for again.
+ * after the user proves themselves to the phone. When it is turned on, and
+ * after each unlock with the master password, the password is sealed to the
+ * public half (a random AES key wrapped with RSA-OAEP, the password under
+ * AES-GCM). The sealed copy is held in memory and kept in a file under the
+ * app's ``noBackupFilesDir`` (never backed up, never copied to another
+ * device; the manifest turns backup off besides), so it outlives the app's
+ * process; only the Keystore key opens it, and that key never leaves the
+ * phone's secure hardware. The plain password is never written anywhere.
+ * Locking keeps the copy. It is deleted when the feature is turned off, the
+ * account is removed, the key stops working (a new fingerprint, a reset
+ * screen lock: Android invalidates it), or the copy turns out to hold an
+ * old master password (changed on another device); a master password change
+ * on this phone replaces it. The rules themselves are [BiometricRules].
  */
 object Biometric {
     private const val PREFS = "unlock"
+    private const val SEALED_DIR = "unlock"
     private const val KEYSTORE = "AndroidKeyStore"
     private const val TRANSFORM = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding"
     private val OAEP = OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT)
@@ -46,9 +56,26 @@ object Biometric {
     val pinAllowed: Boolean = Build.VERSION.SDK_INT >= 30
     val authenticators: Int = if (pinAllowed) BIOMETRIC_STRONG or DEVICE_CREDENTIAL else BIOMETRIC_STRONG
 
-    /** A master password sealed to this process's key: (wrapped AES key, IV, ciphertext). */
-    private class Sealed(val wrapped: ByteArray, val iv: ByteArray, val body: ByteArray)
-    private val held = mutableMapOf<String, Sealed>()
+    @Volatile private var made: BiometricRules? = null
+
+    /** The rules, with this phone's Keystore, switches and files (one for the whole process). */
+    private fun rules(context: Context): BiometricRules = made ?: synchronized(this) {
+        made ?: run {
+            val app = context.applicationContext
+            val switches = prefs(app)
+            BiometricRules(
+                SealedFiles(File(app.noBackupFilesDir, SEALED_DIR)),
+                object : Switches {
+                    override fun isOn(username: String) = switches.getBoolean(username, false)
+                    override fun set(username: String, on: Boolean) {
+                        switches.edit { if (on) putBoolean(username, true) else remove(username) }
+                    }
+                },
+                ::seal,
+                { username -> keyStore().deleteEntry(alias(username)) },
+            ).also { made = it }
+        }
+    }
 
     private fun alias(username: String) = "secretspace-unlock-$username"
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -64,10 +91,10 @@ object Biometric {
         else -> "This phone cannot do it now."
     }
 
-    fun isOn(context: Context, username: String) = prefs(context).getBoolean(username, false)
+    fun isOn(context: Context, username: String) = rules(context).isOn(username)
 
-    /** Ready to open ``username`` without the password: on, and the password held since the last unlock. */
-    fun canOpen(context: Context, username: String) = isOn(context, username) && username in held
+    /** Ready to open ``username`` without the password: on, and a sealed password in memory or kept on this phone. */
+    fun canOpen(context: Context, username: String) = rules(context).canOpen(username)
 
     private fun keyStore() = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 
@@ -104,29 +131,22 @@ object Biometric {
         return Sealed(wrapped, iv, body)
     }
 
-    /** After an unlock with the master password: keep it sealed, if this account has it on. */
-    fun remember(context: Context, username: String, password: String) {
-        if (!isOn(context, username)) return
-        try {
-            held[username] = seal(username, password)
-        } catch (e: Exception) {
-            turnOff(context, username)          // the key is gone (a new fingerprint, a reset lock screen)
-        }
-    }
+    /**
+     * After an unlock with the master password (or a change of it): keep it
+     * sealed, in memory and on this phone, replacing the older copy, if this
+     * account has it on.
+     */
+    fun remember(context: Context, username: String, password: String) = rules(context).remember(username, password)
 
-    fun forget(username: String) {
-        held.remove(username)
-    }
+    /**
+     * The sealed copy held an old master password (changed on another
+     * device): dropped, in memory and on this phone, but left on -- the next
+     * unlock with the master password seals the new one. Locking does not call this.
+     */
+    fun forget(context: Context, username: String) = rules(context).forget(username)
 
-    fun turnOff(context: Context, username: String) {
-        held.remove(username)
-        prefs(context).edit().remove(username).apply()
-        try {
-            keyStore().deleteEntry(alias(username))
-        } catch (e: Exception) {
-            // nothing there
-        }
-    }
+    /** Off: the setting, the sealed password (memory and this phone's copy) and the key all go. */
+    fun turnOff(context: Context, username: String) = rules(context).turnOff(username)
 
     private fun decryptCipher(username: String): Cipher {
         val key = keyStore().getKey(alias(username), null) as? PrivateKey ?: throw IllegalStateException("no key")
@@ -169,8 +189,8 @@ object Biometric {
 
     /**
      * Turn it on for an open account, the master password just checked:
-     * make the key, prove once that this phone opens it, keep the password.
-     * ``failed(null)`` = cancelled.
+     * make the key, prove once that this phone opens it, keep the password
+     * (memory and this phone). ``failed(null)`` = cancelled.
      */
     fun turnOn(activity: FragmentActivity, username: String, password: String, done: () -> Unit, failed: (String?) -> Unit) {
         try {
@@ -178,15 +198,22 @@ object Biometric {
             val sealed = seal(username, password)
             prompt(activity, "Unlock with fingerprint", "Confirm it is you, to turn this on for “$username”",
                 decryptCipher(username), { cipher ->
+                    val opens = try {
+                        open(cipher, sealed) == password
+                    } catch (e: Exception) {
+                        false
+                    }
+                    if (!opens) {
+                        turnOff(activity, username)
+                        return@prompt failed("The phone's key did not work.")
+                    }
                     try {
-                        if (open(cipher, sealed) != password) throw IllegalStateException()
-                        prefs(activity).edit().putBoolean(username, true).apply()
-                        held[username] = sealed
-                        done()
+                        rules(activity).confirmOn(username, sealed)
                     } catch (e: Exception) {
                         turnOff(activity, username)
-                        failed("The phone's key did not work.")
+                        return@prompt failed("Could not keep it on this phone: ${e.message ?: e.javaClass.simpleName}")
                     }
+                    done()
                 }, { why -> turnOff(activity, username); failed(why) })
         } catch (e: Exception) {
             turnOff(activity, username)
@@ -194,9 +221,14 @@ object Biometric {
         }
     }
 
-    /** The master password back, after a fingerprint; ``failed(null)`` = cancelled. */
+    /**
+     * The master password back, after a fingerprint (from memory, else this
+     * phone's copy, so right after the app starts too); ``failed(null)`` = cancelled.
+     */
     fun unlock(activity: FragmentActivity, username: String, done: (String) -> Unit, failed: (String?) -> Unit) {
-        val sealed = held[username] ?: return failed("Enter the master password.")
+        val rules = rules(activity)
+        val sealed = (if (rules.isOn(username)) rules.sealed(username) else null)
+            ?: return failed("Enter the master password.")
         val cipher = try {
             decryptCipher(username)
         } catch (e: KeyPermanentlyInvalidatedException) {
@@ -208,12 +240,13 @@ object Biometric {
             return failed("Unlocking with fingerprint is not available any more. Enter the master password.")
         }
         prompt(activity, "Unlock SecretSpace", username, cipher, { c ->
-            try {
-                done(open(c, sealed))
+            val password = try {
+                open(c, sealed)
             } catch (e: Exception) {
-                forget(username)
-                failed("Enter the master password.")
+                rules.forget(username)          // a copy this key does not open: the next password unlock seals anew
+                return@prompt failed("Enter the master password.")
             }
+            done(password)
         }, failed)
     }
 }
