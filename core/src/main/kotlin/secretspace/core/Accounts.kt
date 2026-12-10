@@ -50,6 +50,14 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
         const val ROLE_EDITOR = "editor"
         const val ROLE_READER = "reader"
         val ROLES = listOf(ROLE_OWNER, ROLE_EDITOR, ROLE_READER)
+        /** How many characters of a vault id the server's admin page shows (accounts.SHORT_ID_LENGTH). */
+        const val SHORT_ID_LENGTH = 8
+
+        /**
+         * The first characters of a vault id, as the server's admin page shows
+         * them: `4c7f7ed9`. "" for no id (accounts.short_vault_id).
+         */
+        fun shortVaultId(vaultId: String?): String = (vaultId ?: "").trim().take(SHORT_ID_LENGTH)
 
         /** A vault name as it is stored, or IllegalArgumentException saying what is wrong. */
         fun cleanVaultName(name: String?): String {
@@ -434,6 +442,19 @@ class Account internal constructor(
         if (vaultId == null || vaultId == personalId) return ac.NOW
         val wrapped = vaultRecord(vaultId).text("wrapped_key") ?: return ac.NOW
         return try { ac.wrapFormat(wrapped) } catch (e: CryptoError) { ac.NOW }
+    }
+
+    /**
+     * The id the account's server keeps this vault under, or "" when the
+     * vault is not on a server: an account with no server, a vault the next
+     * sync has yet to put there, or one gone from it. The personal vault is
+     * on the server as soon as the account is (Account.server_vault_id).
+     */
+    fun serverVaultId(vaultId: String?): String {
+        if (server == null || vaultId.isNullOrEmpty()) return ""
+        if (vaultId == personalId) return vaultId
+        val record = vaultRecord(vaultId)
+        return if (record.flag("on_server") && !record.flag("gone_from_server")) vaultId else ""
     }
 
     fun isShared(vaultId: String): Boolean =

@@ -309,8 +309,8 @@ class V5Test {
         val health = server.health()
         assertTrue("pq-only" in (health["features"] as JsonArray).map { it.jsonPrimitive.content })
         assertEquals("5.0.0", health["min_client"]!!.jsonObject.text("android"))
-        assertEquals("5.0.0", AppVersion.VERSION)
-        // this app says android/5.0.0 and is served; android/1.3.0 is refused
+        assertTrue(AppVersion.VERSION.startsWith("5."))     // every 5.x app is served by server 5.0.0
+        // this app says android/5.x and is served; android/1.3.0 is refused
         server.prelogin("v5nobody")
         val e = assertFailsWith<SyncError> {
             server.request("GET", "/v2/prelogin/v5nobody", headers = mapOf(AccountServer.CLIENT_HEADER to "android/1.3.0"))

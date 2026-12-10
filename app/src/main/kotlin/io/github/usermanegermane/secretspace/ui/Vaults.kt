@@ -1,11 +1,13 @@
 package io.github.usermanegermane.secretspace.ui
 
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -16,9 +18,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.usermanegermane.secretspace.AppState
+import io.github.usermanegermane.secretspace.Clipboard
 import io.github.usermanegermane.secretspace.Screen
 import secretspace.core.AccountStore
 import secretspace.core.Entries
@@ -61,6 +65,8 @@ fun VaultsScreen(state: AppState) {
                     }
                     Gap(Sp.xs)
                     Text(status, style = Type.small, color = if (warning) Look.c.warn else Look.c.muted)
+                    val serverId = open.account.serverVaultId(v.id)
+                    if (serverId.isNotEmpty()) VaultIdLine(state, serverId)     // local-only vaults show no id
                     FlowRow(Modifier.fillMaxWidth()) {
                         LinkButton("Open", { state.vaultId = v.id; state.screen = Screen.Vault })
                         LinkButton("Activity", { state.screen = Screen.Activity(v.id) })
@@ -107,6 +113,30 @@ fun VaultsScreen(state: AppState) {
         }
         is VaultAsk.Delete -> DeleteVaultDialog(state, open, a.id, a.name) { ask = null }
     }
+}
+
+/**
+ * The quiet line under a vault on a server: "Vault ID  4c7f7ed9", the short
+ * id the server's admin page lists it by. "" when there is none (the PC's
+ * vault_id_line).
+ */
+fun vaultIdLine(serverId: String?): String {
+    val short = AccountStore.shortVaultId(serverId)
+    return if (short.isEmpty()) "" else "Vault ID  $short"
+}
+
+/** The vault's short id, muted; a tap or a long press copies the whole id (the PC's _vault_id_label). */
+@Composable
+private fun VaultIdLine(state: AppState, serverId: String) {
+    val context = LocalContext.current
+    val copy = {
+        // Not a secret (the PC copies it plainly too, as the fingerprint here): no sensitive mark, no clearing.
+        Clipboard.copy(context, "Vault ID", serverId, sensitive = false)
+        state.say("Vault ID copied")
+    }
+    Text(vaultIdLine(serverId), style = Type.caption, color = Look.c.muted,
+        modifier = Modifier.combinedClickable(onClickLabel = "Copy the vault ID", onLongClick = copy, onClick = copy)
+            .padding(vertical = Sp.xs))
 }
 
 private fun count(open: OpenAccount, vaultId: String): String {
