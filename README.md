@@ -1,10 +1,11 @@
 # SecretSpace for Android
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 5.0: everything the PC app
+a password manager with its own sync server. **Version 5.1.1: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 5.0: [post-quantum only](#secretspace-50-post-quantum-only), with
+apps. New in 5.1.1: [each vault's short id](#new-in-511-each-vaults-short-id),
+as the server's admin page lists it; in 5.0: [post-quantum only](#secretspace-50-post-quantum-only), with
 the same version number as every other SecretSpace app and server; before that,
 in 1.3: [post-quantum seals on the change log](#new-in-13-post-quantum-seals-on-the-change-log);
 in 1.2: [post-quantum signatures on vault keys](#new-in-12-post-quantum-signatures-on-vault-keys);
@@ -44,6 +45,25 @@ on your own network. The iPhone app is a separate project.
 | 19. Post-quantum signatures on vault keys (step 2a): ML-DSA-65 next to Ed25519, checked, back-filled | done (1.2.0) |
 | 20. Post-quantum seals on the change log (step 2b): one ML-DSA-65 seal per sync, the mark in Activity | done (1.3.0) |
 | 21. SecretSpace 5.0: post-quantum only, no switch, vaults upgrade themselves, fingerprint v2; one version for all apps | done (5.0.0) |
+| 22. Each server vault's short id on the Vaults screen, as on the server's admin page | done (5.1.1) |
+
+## New in 5.1.1: each vault's short id
+
+SecretSpace Server 5.1 is managed on its own web page,
+`https://<your server>/admin`. Vault names are end-to-end encrypted and the
+server never sees them, so that page lists each vault by a short id: the
+first 8 characters of the vault's id, such as `4c7f7ed9` (from server 5.1.5
+the admin can give each vault a label there). The **Vaults** screen now
+shows that same id, quietly, under every vault that is on the account's
+server: *Vault ID  4c7f7ed9*, so you can tell which vault is which. Tap or
+long-press it to copy the whole id. A vault only on this phone (no server
+yet, not synced yet, or gone from the server) shows none; the personal vault
+has one as soon as the account is on a server. The same as the Windows and
+Linux apps 5.1.1.
+
+There is no Android 5.1.0: the PC's 5.1.0 moved its *Server admin* window
+to the server's web page, and the Android app never had that window. 5.1.1
+works with server 5.0 and 5.1 alike.
 
 ## SecretSpace 5.0: post-quantum only
 
@@ -254,7 +274,9 @@ screen uses a colour of its own.
   other devices; for every member if it is shared) or leave one someone
   shared with you, both confirmed with the master password. A vault deleted
   on another device is kept here, marked and not synced, until you delete
-  it here too or put it back.
+  it here too or put it back. A vault on the account's server shows its
+  short id under its status, *Vault ID  4c7f7ed9*, as the server's admin
+  page lists it; tap or long-press it to copy the whole id.
 - **Sharing** (Vaults → Share, or ⋮ → Share on the vault you are in; Members on a vault shared with you), as
   the PC's Members window: your own fingerprint to read out; **Add a
   person** of the same server as editor, reader or owner, after you compare
