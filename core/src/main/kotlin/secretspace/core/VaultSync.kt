@@ -1,5 +1,7 @@
 package secretspace.core
 
+import secretspace.core.Disk.int
+import secretspace.core.Disk.long
 import secretspace.core.Py.asObj
 import java.net.URI
 import secretspace.core.AccountCrypto as ac
@@ -55,6 +57,9 @@ class VaultSync(val account: Account, var server: AccountServer? = null, vaultId
         private set
     var baseIgnored = false
         private set
+    /** Set by [prepare] when the vault was in step and not downloaded. */
+    var skipped = false
+        private set
     private var fingerprint: String? = null
     private var remoteLog: List<Obj> = emptyList()
     private var logIn = false
@@ -73,17 +78,31 @@ class VaultSync(val account: Account, var server: AccountServer? = null, vaultId
     }
 
     fun prepare(local: Obj): Merge.Result {
-        val session = AccountSync.loggedIn(account, server)
-        server = session
+        // A server handed in is the sync's logged-in session: used as it is
+        // (it logs in again by itself if the session expired). Logging in once
+        // per vault cost a health check, a login (the server's Argon2) and a
+        // session left open on the server for each.
+        val session = server ?: AccountSync.loggedIn(account).also { server = it }
+        skipped = false
+        val inStep = unchanged(local, session)
+        if (inStep != null) {
+            // Nothing moved on either side since the last sync: the server
+            // holds the base, so the merge runs against the base instead of a
+            // download of the same thing. Only when that leaves nothing to do
+            // is the download skipped; otherwise it runs as always.
+            val (agreedRevision, agreed) = inStep
+            reformat = false
+            val merged = merge(local, agreedRevision, Py.deepCopyObj(agreed), agreed, session)
+            if (!hasWork()) {
+                skipped = true
+                return merged
+            }
+        }
         val stored = session.getVault(file.hex)
-        revision = stored.revision
-        fingerprint = fingerprint(local)
         val blob = stored.blob
-        firstPush = blob == null
-        val remote: Obj
-        if (blob == null) {
-            remote = Entries.emptyVault()
-        } else {
+        var remote: Obj? = null
+        reformat = false
+        if (blob != null) {
             remote = try {
                 file.decrypt(blob)
             } catch (e: Exception) {
@@ -92,14 +111,57 @@ class VaultSync(val account: Account, var server: AccountServer? = null, vaultId
             }
             reformat = ac.vaultHeader(blob).format < file.fmt.number
         }
+        return merge(local, stored.revision, remote, if (blob != null) file.loadBase() else null, session)
+    }
+
+    /**
+     * (revision, base) when this vault need not be downloaded: /v2/me (this
+     * session's) lists it at the revision this phone last agreed with this
+     * same server, under the key generation held here and the member count
+     * known here, and the vault here is exactly that agreed state (the base).
+     * Else null -- and the vault is downloaded as before. A base whose origin
+     * carries anything but its address and revision (the PC marks a base its
+     * account conversion rewrote) is never trusted for this.
+     */
+    internal fun unchanged(local: Obj, session: AccountServer): Pair<Int, Obj>? {
+        val there = session.listed(file.hex) ?: return null
+        val revision = there.int("revision") ?: return null
+        val generation = there.long("key_generation") ?: 0L
+        val held: Long
+        if (file.personal) {
+            held = generation
+        } else {
+            val record = account.vaultRecord(file.hex)
+            held = record.long("key_generation") ?: 0L
+            fun orOne(n: Int?) = if (n == null || n == 0) 1 else n
+            if (orOne(there.int("members")) != orOne(record.int("members"))) return null
+        }
+        if (revision <= 0 || generation != held || generation != file.generation) return null
+        val base = file.loadBase() ?: return null
+        val origin = asObj(base[Disk.BASE_ORIGIN_KEY]) ?: return null
+        val url = origin["url"] as? String
+        if (origin.keys != setOf("url", "revision") || url.isNullOrEmpty() || !Servers.same(url, session.url) ||
+            (origin["revision"] as? Long) != revision.toLong()
+        ) return null
+        val agreed = base.toMutableMap()
+        agreed.remove(Disk.BASE_ORIGIN_KEY)
+        if (Py.dumps(agreed, sortKeys = true) != Py.dumps(local, sortKeys = true)) return null
+        return revision to agreed
+    }
+
+    /** prepare() from the server's copy (``remote``, null when the server has none) and the base loaded for it. */
+    private fun merge(local: Obj, revision: Int, remoteGiven: Obj?, loaded: Obj?, session: AccountServer): Merge.Result {
+        val blobThere = remoteGiven != null
+        this.revision = revision
+        fingerprint = fingerprint(local)
+        firstPush = !blobThere
+        val remote = remoteGiven ?: Entries.emptyVault()
+        // The rules for the base: none when the server is empty, and none if it was agreed elsewhere.
         baseIgnored = false
-        var base: Obj? = null
-        if (blob != null) {
-            base = file.loadBase()
-            if (base != null && !Servers.baseMatches(base, session.url, revision)) {
-                base = null
-                baseIgnored = true
-            }
+        var base: Obj? = if (blobThere) loaded else null
+        if (base != null && !Servers.baseMatches(base, session.url, revision)) {
+            base = null
+            baseIgnored = true
         }
         val merged = Merge.mergeVaults(base, local, remote)
         result = merged
@@ -108,8 +170,8 @@ class VaultSync(val account: Account, var server: AccountServer? = null, vaultId
         val there = remoteLog.map { it["id"] }.toSet()
         val union = Changelog.merge(Changelog.linesOf(local), remoteLog).map { it["id"] }.toSet()
         logIn = union != here
-        logOut = union != there && blob != null
-        prepareSeals(local, remote, blob != null)
+        logOut = union != there && blobThere
+        prepareSeals(local, remote, blobThere)
         if (Entries.tooNew(remote) || Entries.tooNew(local)) {
             // Only taken, as it is. With changes of this phone's own it is left alone.
             sealDue = false

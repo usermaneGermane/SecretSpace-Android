@@ -451,9 +451,12 @@ class OpenAccount(val account: Account) {
      * choice per conflict id (Merge.KEEP_*), or null to leave that vault for
      * the next Sync. Runs on a worker thread; ``decide`` may wait for the user.
      */
-    fun sync(decide: (String, Merge.Result) -> Map<String, String>?): SyncReport {
+    fun sync(server: AccountServer? = null, decide: (String, Merge.Result) -> Map<String, String>?): SyncReport {
+        // One login and one server object (its HTTP client keeps connections
+        // for the next request) carry the whole sync; ``server``, when given,
+        // is that object (a test's).
         val report = SyncReport()
-        val server = AccountSync.loggedIn(account)
+        val server = AccountSync.loggedIn(account, server)
         try {
             report.vaultList = AccountSync.reconcileVaults(account, server)
             val queue = AccountSync.syncableVaults(account, server).toMutableList()

@@ -22,7 +22,7 @@ import java.time.format.DateTimeFormatter
 /** What this app is, as the server is told (X-SecretSpace-Client). */
 object AppVersion {
     const val PLATFORM = "android"
-    const val VERSION = "5.1.3"
+    const val VERSION = "5.1.4"
 }
 
 /** Files, names and JSON as the PC's vault.py and accounts.py have them. */

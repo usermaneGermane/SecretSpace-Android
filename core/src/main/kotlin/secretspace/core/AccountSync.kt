@@ -207,7 +207,7 @@ object AccountSync {
                 (there.text("wrapped_key") ?: "") == record.text("wrapped_key") &&
                 (there.long("key_generation") ?: 0L) == held)
         if ((there.int("members") ?: 1) < 2) return sent         // nobody else holds a copy
-        val listing = server.members(vaultId)
+        val listing = server.membersOnce(vaultId)
         if ((listing.long("key_generation") ?: 0L) != held) return sent    // changed meantime: next sync
         for (member in (listing["members"] as? JsonArray).orEmpty()) {
             val m = member as? JsonObject ?: continue
@@ -412,7 +412,7 @@ object AccountSync {
         if (vaultId == account.personalId || account.vaultRole(vaultId) != AccountStore.ROLE_OWNER ||
             !record.flag("on_server") || record.flag("gone_from_server") || !account.pqReady
         ) return false
-        val listing = server.members(vaultId)
+        val listing = server.membersOnce(vaultId)
         val listed = (listing["members"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
         if (listed.isEmpty() || !membersConverted(listing)) return false
         if (listed.all { wrapKindOf(account, vaultId, it.text("username") ?: "", it) == "pq" }) return false
@@ -469,17 +469,25 @@ object AccountSync {
     /** A server session for an open account. */
     fun loggedIn(account: Account, server: AccountServer? = null): AccountServer {
         val session = server ?: serverFor(account)
-        val login = account.loginKey ?: throw SyncError("Lock and unlock the account once, then sync.")
+        if (account.loginKey == null) throw SyncError("Lock and unlock the account once, then sync.")
         session.checkApi()
         account.serverVersion = session.version
-        try {
-            session.login(account.username, login)
-        } catch (e: LoginFailed) {
-            throw LoginFailed(
-                "The server did not accept this account's login. If the master password was changed on " +
-                    "another device, sign in from the server again with the new password.",
-            )
+        // It logs itself in again, once, when the session ends half-way
+        // (AccountServer.relogin), so one sync is one login however many
+        // vaults it covers.
+        val logIn = {
+            val login = account.loginKey ?: throw SyncError("Lock and unlock the account once, then sync.")
+            try {
+                session.login(account.username, login)
+            } catch (e: LoginFailed) {
+                throw LoginFailed(
+                    "The server did not accept this account's login. If the master password was changed on " +
+                        "another device, sign in from the server again with the new password.",
+                )
+            }
         }
+        logIn()
+        session.relogin = logIn
         return session
     }
 
@@ -801,8 +809,8 @@ object AccountSync {
      * reached throws (the caller says nothing: the vaults stay as they were
      * until the server answers).
      */
-    fun checkMembership(account: Account): List<String> {
-        val server = loggedIn(account)
+    fun checkMembership(account: Account, given: AccountServer? = null): List<String> {
+        val server = loggedIn(account, given)
         val listed: Set<String>
         try {
             if (!server.hasVaults() || !server.hasSignedKeys()) return emptyList()
