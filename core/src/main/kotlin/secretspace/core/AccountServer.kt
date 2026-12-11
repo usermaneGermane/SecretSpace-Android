@@ -22,6 +22,7 @@ import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.SSLException
 import javax.net.ssl.TrustManagerFactory
 import secretspace.core.AccountCrypto as ac
@@ -122,6 +123,14 @@ open class AccountServer(url: String, private val caFile: String = "", private v
     }
 
     /**
+     * One socket factory for every call of this server object: kept
+     * connections are only reused for the same factory (5.1.4), so a sync
+     * makes its calls over one connection where the server keeps it open
+     * (servers 5.1.7 and later).
+     */
+    private val socketFactory: SSLSocketFactory? by lazy { tls?.socketFactory }
+
+    /**
      * One call, with the session: what it changes drops what this session kept
      * about that vault, and a 401 on a session that ended half-way logs in
      * again once ([relogin]) and sends the call again. A second 401 is an
@@ -164,8 +173,9 @@ open class AccountServer(url: String, private val caFile: String = "", private v
         } catch (e: Exception) {
             throw SyncError("That is not a server address: $url")
         }
+        var finished = false
         try {
-            if (connection is HttpsURLConnection) tls?.let { connection.sslSocketFactory = it.socketFactory }
+            if (connection is HttpsURLConnection) socketFactory?.let { connection.sslSocketFactory = it }
             connection.requestMethod = method
             connection.connectTimeout = timeoutMs
             connection.readTimeout = timeoutMs
@@ -183,6 +193,9 @@ open class AccountServer(url: String, private val caFile: String = "", private v
             val status = connection.responseCode
             val stream = if (status < 400) connection.inputStream else connection.errorStream
             val text = stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+            // The answer was read to its end and closed: the connection goes
+            // back to the pool for the next call, not shut (5.1.4).
+            finished = true
             if (status >= 400) throw httpError(status, text)
             return try {
                 Json.parseToJsonElement(text) as? JsonObject
@@ -201,7 +214,9 @@ open class AccountServer(url: String, private val caFile: String = "", private v
             )
             throw SyncError("Unexpected reply from the server: ${e.message}")
         } finally {
-            connection.disconnect()
+            // Only a call that broke off shuts its connection: one read to its
+            // end is kept for the next call.
+            if (!finished) connection.disconnect()
         }
     }
 

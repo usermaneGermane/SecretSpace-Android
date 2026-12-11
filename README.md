@@ -51,7 +51,7 @@ on your own network. The iPhone app is a separate project.
 | 22. Each server vault's short id on the Vaults screen, as on the server's admin page | done (5.1.1) |
 | 23. *Open server admin page* in Settings → Sync server, when the server has one | done (5.1.2) |
 | 24. Fingerprint / face / PIN unlock right after the app starts, not only after a lock | done (5.1.3) |
-| 25. A faster sync: one login per sync, member lists once, vaults in step not downloaded | done (5.1.4) |
+| 25. A faster sync: one login per sync, member lists once, vaults in step not downloaded, one connection | done (5.1.4) |
 
 ## New in 5.1.4: a faster sync
 
@@ -77,6 +77,12 @@ them too):
   same thing. If that leaves any work (a post-quantum seal owed, for one)
   the vault is downloaded as before. Anything sent about a vault in the
   sync drops what the list said about it.
+- **One connection per sync.** A request read to its end no longer shuts
+  its connection: the next request of the sync goes over the same one, as
+  the PC does with servers 5.1.7 and later (they keep connections open).
+  A sync with nothing changed is 7 requests over one connection, where 5.1.3
+  made about 20, each over a new connection. A request that breaks off still
+  closes its connection.
 
 Nothing changes in what is stored or sent; older servers work as before.
 

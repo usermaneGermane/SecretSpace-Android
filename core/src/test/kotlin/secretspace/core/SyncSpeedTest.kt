@@ -131,6 +131,11 @@ class SyncSpeedTest {
     @Suppress("UNCHECKED_CAST")
     private fun sessions(): Set<String> = (pc("sessions")["sessions"] as List<String>).toSet()
 
+    private fun keepsConnections(version: String): Boolean {
+        val parts = version.split(".").map { it.toIntOrNull() ?: 0 } + listOf(0, 0, 0)
+        return compareValuesBy(parts, listOf(5, 1, 7), { it[0] }, { it[1] }, { it[2] }) >= 0
+    }
+
     private fun connections(): Long = (pc("connections")["connections"] as Number).toLong()
 
     private fun sites(open: OpenAccount, vaultId: String?) =
@@ -253,6 +258,11 @@ class SyncSpeedTest {
         val connected = connections() - opened
         assertEquals(emptyList(), spy.blobGets, "${spy.sent}")
         assertEquals(1, spy.count("GET /v2/me"))                // asked once, as before
+        // A server that keeps connections open (5.1.7 and later) gets the
+        // whole sync over one connection (a dropped one may be opened again).
+        if (keepsConnections(spy.version)) {
+            assertTrue(connected <= 2, "$connected TCP connections for ${spy.sent.size} requests")
+        }
         // The same sync with every vault downloaded (as before 5.1.4).
         val all = Counting()
         all.hideListing = true
