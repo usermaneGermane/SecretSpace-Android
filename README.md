@@ -1,10 +1,11 @@
 # SecretSpace for Android
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 5.1.3: everything the PC app
+a password manager with its own sync server. **Version 5.1.4: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 5.1.3: [fingerprint unlock right after the app starts](#new-in-513-fingerprint-unlock-right-after-the-app-starts);
+apps. New in 5.1.4: [a faster sync](#new-in-514-a-faster-sync);
+in 5.1.3: [fingerprint unlock right after the app starts](#new-in-513-fingerprint-unlock-right-after-the-app-starts);
 in 5.1.2: [a link to the server's admin page](#new-in-512-open-server-admin-page);
 in 5.1.1: [each vault's short id](#new-in-511-each-vaults-short-id),
 as the server's admin page lists it; in 5.0: [post-quantum only](#secretspace-50-post-quantum-only), with
@@ -50,6 +51,40 @@ on your own network. The iPhone app is a separate project.
 | 22. Each server vault's short id on the Vaults screen, as on the server's admin page | done (5.1.1) |
 | 23. *Open server admin page* in Settings → Sync server, when the server has one | done (5.1.2) |
 | 24. Fingerprint / face / PIN unlock right after the app starts, not only after a lock | done (5.1.3) |
+| 25. A faster sync: one login per sync, member lists once, vaults in step not downloaded, one connection | done (5.1.4) |
+
+## New in 5.1.4: a faster sync
+
+The sync speed-ups of SecretSpace 5.1.4 on the PC (the iPhone app 5.1.4 has
+them too):
+
+- **One login per sync.** Each vault used to check the server and log in
+  again (a health check, a login with the server's Argon2, and a session
+  left open on the server per vault). Now the session from the start of a
+  sync carries every vault in it. A session that ends half-way (it expired,
+  or another device ended it) is logged in again once and the request sent
+  again; a second refusal is an answer. The sync ends with one logout.
+- **Each shared vault's member list is asked for once per sync** (the
+  signature back-fill and the post-quantum upgrade check share it). It is
+  dropped when the vault's members or key change, and never kept from one
+  sync to the next: the membership check after every unlock still asks the
+  server.
+- **A vault in step on both sides is not downloaded.** The server's list of
+  vaults (asked once per sync) gives each one's revision. When that is the
+  revision this phone last agreed with the same server, under the same key
+  generation and member count, and the vault here is exactly that agreed
+  copy, the merge runs against the agreed copy instead of a download of the
+  same thing. If that leaves any work (a post-quantum seal owed, for one)
+  the vault is downloaded as before. Anything sent about a vault in the
+  sync drops what the list said about it.
+- **One connection per sync.** A request read to its end no longer shuts
+  its connection: the next request of the sync goes over the same one, as
+  the PC does with servers 5.1.7 and later (they keep connections open).
+  A sync with nothing changed is 7 requests over one connection, where 5.1.3
+  made about 20, each over a new connection. A request that breaks off still
+  closes its connection.
+
+Nothing changes in what is stored or sent; older servers work as before.
 
 ## New in 5.1.3: fingerprint unlock right after the app starts
 

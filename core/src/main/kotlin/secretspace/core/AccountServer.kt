@@ -22,6 +22,7 @@ import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.SSLException
 import javax.net.ssl.TrustManagerFactory
 import secretspace.core.AccountCrypto as ac
@@ -69,6 +70,8 @@ open class AccountServer(url: String, private val caFile: String = "", private v
         /** This version syncs with nothing older (the README's Compatibility table says the same; a test checks). */
         const val MIN_SERVER = "5.0.0"
         const val CLIENT_HEADER = "X-SecretSpace-Client"
+        /** Calls that are not made with the session (or that end it): a 401 on them is an answer, not an expired login. */
+        val NO_RELOGIN = listOf("/v2/login", "/v2/logout", "/v2/prelogin/", "/v2/recovery")
 
         fun quote(name: String): String = URLEncoder.encode(name, "UTF-8").replace("+", "%20")
     }
@@ -78,6 +81,26 @@ open class AccountServer(url: String, private val caFile: String = "", private v
     var version: String = ""
         private set
     private var features: List<String>? = null
+    /**
+     * Set by AccountSync.loggedIn: logs this session in again. A call the
+     * server answers 401 (the session expired, or another device ended it)
+     * runs it once and is sent again, so a long sync does not fail half-way
+     * (5.1.4, the PC's 5.1.3).
+     */
+    var relogin: (() -> Unit)? = null
+    /**
+     * Member lists asked for in this session ([membersOnce]): one sync asks the
+     * server once per vault. Gone with the session; any change to a vault's
+     * members or key drops that vault's.
+     */
+    internal val membersKept = mutableMapOf<String, JsonObject>()
+    /**
+     * What /v2/me said about each vault in this session ([listed]): a sync asks
+     * /v2/me once, and a vault whose revision there is the one this phone last
+     * agreed with is not downloaded again (VaultSync). Gone with the session;
+     * anything sent about a vault drops its entry.
+     */
+    internal val listedKept = mutableMapOf<String, JsonObject>()
 
     init {
         if (this.url.isEmpty()) throw SyncError("No server address configured.")
@@ -99,16 +122,60 @@ open class AccountServer(url: String, private val caFile: String = "", private v
         SSLContext.getInstance("TLS").apply { init(null, trust.trustManagers, null) }
     }
 
-    /** One call. Answers are JSON objects. Open, so a test can see what is sent. */
+    /**
+     * One socket factory for every call of this server object: kept
+     * connections are only reused for the same factory (5.1.4), so a sync
+     * makes its calls over one connection where the server keeps it open
+     * (servers 5.1.7 and later).
+     */
+    private val socketFactory: SSLSocketFactory? by lazy { tls?.socketFactory }
+
+    /**
+     * One call, with the session: what it changes drops what this session kept
+     * about that vault, and a 401 on a session that ended half-way logs in
+     * again once ([relogin]) and sends the call again. A second 401 is an
+     * answer. Open, so a test can see what is sent.
+     */
     internal open fun request(method: String, path: String, body: JsonElement? = null,
                          headers: Map<String, String> = emptyMap()): JsonObject {
+        if (method != "GET" && path.startsWith("/v2/vaults/")) {
+            val vaultId = path.split("/").getOrElse(3) { "" }
+            // Whatever changes a vault's members or key makes a member list
+            // asked for before it stale (a new blob does not) ...
+            if (!(method == "PUT" && path == "/v2/vaults/$vaultId")) membersKept.remove(vaultId)
+            // ... and its revision, key or members as /v2/me listed them: the
+            // next sync of it downloads.
+            listedKept.remove(vaultId)
+        }
+        try {
+            return exchange(method, path, body, headers)
+        } catch (e: LoginFailed) {
+            val again = relogin
+            if (again == null || token.isEmpty() || NO_RELOGIN.any { path.startsWith(it) } ||
+                (method == "POST" && path == "/v2/accounts")
+            ) throw e
+            // The session is gone: log in once more, then send the call again.
+            relogin = null
+            try {
+                again()
+            } finally {
+                relogin = again
+            }
+        }
+        return exchange(method, path, body, headers)
+    }
+
+    /** One HTTP exchange. Answers are JSON objects. */
+    internal open fun exchange(method: String, path: String, body: JsonElement? = null,
+                               headers: Map<String, String> = emptyMap()): JsonObject {
         val connection = try {
             URI(url + path).toURL().openConnection() as HttpURLConnection
         } catch (e: Exception) {
             throw SyncError("That is not a server address: $url")
         }
+        var finished = false
         try {
-            if (connection is HttpsURLConnection) tls?.let { connection.sslSocketFactory = it.socketFactory }
+            if (connection is HttpsURLConnection) socketFactory?.let { connection.sslSocketFactory = it }
             connection.requestMethod = method
             connection.connectTimeout = timeoutMs
             connection.readTimeout = timeoutMs
@@ -126,6 +193,9 @@ open class AccountServer(url: String, private val caFile: String = "", private v
             val status = connection.responseCode
             val stream = if (status < 400) connection.inputStream else connection.errorStream
             val text = stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+            // The answer was read to its end and closed: the connection goes
+            // back to the pool for the next call, not shut (5.1.4).
+            finished = true
             if (status >= 400) throw httpError(status, text)
             return try {
                 Json.parseToJsonElement(text) as? JsonObject
@@ -144,7 +214,9 @@ open class AccountServer(url: String, private val caFile: String = "", private v
             )
             throw SyncError("Unexpected reply from the server: ${e.message}")
         } finally {
-            connection.disconnect()
+            // Only a call that broke off shuts its connection: one read to its
+            // end is kept for the next call.
+            if (!finished) connection.disconnect()
         }
     }
 
@@ -203,9 +275,13 @@ open class AccountServer(url: String, private val caFile: String = "", private v
     fun login(username: String, loginKey: ByteArray) {
         val reply = request("POST", "/v2/login", obj("username" to username, "login_key" to ac.b64(loginKey)))
         token = reply.text("session") ?: throw SyncError("Unexpected reply from the server.")
+        membersKept.clear()
+        listedKept.clear()
     }
 
     fun logout() {
+        membersKept.clear()
+        listedKept.clear()
         if (token.isEmpty()) return
         try {
             request("POST", "/v2/logout", JsonObject(emptyMap()))
@@ -215,7 +291,19 @@ open class AccountServer(url: String, private val caFile: String = "", private v
         token = ""
     }
 
-    open fun me() = request("GET", "/v2/me")
+    open fun me(): JsonObject {
+        val reply = request("GET", "/v2/me")
+        listedKept.clear()
+        for (v in (reply["vaults"] as? JsonArray).orEmpty()) {
+            val o = v as? JsonObject ?: continue
+            val id = o.text("id")
+            if (!id.isNullOrEmpty()) listedKept[id] = o
+        }
+        return reply
+    }
+
+    /** The vault as /v2/me listed it in this session, or null (not asked, or something about it was sent since). */
+    open fun listed(vaultId: String): JsonObject? = listedKept[vaultId]
 
     fun putKeyset(loginKey: ByteArray, sealedKeyset: String) {
         request("PUT", "/v2/me/keyset", obj("login_key" to ac.b64(loginKey), "keyset" to sealedKeyset))
@@ -251,6 +339,13 @@ open class AccountServer(url: String, private val caFile: String = "", private v
     open fun publicKeys(username: String) = request("GET", "/v2/accounts/" + quote(username) + "/public-key")
 
     open fun members(vaultId: String) = request("GET", "/v2/vaults/$vaultId/members")
+
+    /**
+     * [members], asked once per session: one sync's back-fill and its upgrade
+     * check share it. Never kept past the session (logout), so each sync --
+     * and the membership check after every unlock -- asks the server again.
+     */
+    fun membersOnce(vaultId: String): JsonObject = membersKept[vaultId] ?: members(vaultId).also { membersKept[vaultId] = it }
 
     fun putKeySig(vaultId: String, keySig: String, keySigPq: String = "") {
         val body = linkedMapOf("key_sig" to keySig)
