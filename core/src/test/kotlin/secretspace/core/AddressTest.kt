@@ -55,7 +55,13 @@ class AddressTest {
         assertEquals(problem, Weblink.clean("ftp://example.com").second)
         assertEquals("an address has no spaces.", Weblink.clean("two words.com").second)
         assertEquals("the address has no site or host name in it.", Weblink.clean("ssh://").second)
-        assertEquals("the address cannot be read.", Weblink.clean("ssh:192.168.222.133").second)
+        // Where the PC's urlsplit raises ValueError (before 5.2.1 the PC did not catch it, so these are not
+        // in the lab's list of links): a port that is no number or too big, brackets that are not IPv6.
+        for (typed in listOf("ssh:192.168.222.133", "ssh://host:99999", "https://example.com:65536", "https://[nothex]/",
+                "https://a[::1]/", "https://[::1/", "https://[::1]x/")) {
+            assertEquals("the address cannot be read.", Weblink.clean(typed).second, typed)
+        }
+        assertEquals("", Weblink.clean("https://example.com:65535").second)
     }
 
     @Test fun aCopyOnlyAddressIsNeverOpenable() {
