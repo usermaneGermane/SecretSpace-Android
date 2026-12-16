@@ -98,12 +98,13 @@ fun EntryScreen(state: AppState, vaultId: String, entryId: String) {
             val (strength, fraction) = Passwords.strength(password)
             Meter(strength, fraction, Modifier.padding(horizontal = Sp.xs))
             Py.text(entry, "url").takeIf { it.isNotEmpty() }?.let { url ->
-                ValueCard("Web address", url) {
+                // Shown in full; only an http(s) address gets Open: ssh://, sftp:// and rdp:// are copy only.
+                ValueCard("Address", url) {
                     Weblink.openable(url)?.let { link ->
                         QuietButton("Open", { openLink(context, link) })
                         Spacer(Modifier.width(Sp.s))
                     }
-                    QuietButton("Copy", { copy("Web address", url, false) })
+                    QuietButton("Copy", { copy("Address", url, false) })
                 }
             }
             Py.text(entry, "totp").takeIf { it.isNotEmpty() }?.let {
@@ -282,7 +283,7 @@ fun HistoryScreen(state: AppState, vaultId: String, entryId: String) {
     }
 }
 
-/** Only http and https reach the browser (weblink.open_in_browser); a shared vault can be written by others. */
+/** Only http and https reach the browser (weblink.open_in_browser): never ssh://, sftp:// or rdp://; a shared vault can be written by others. */
 fun openLink(context: android.content.Context, address: String) {
     val link = Weblink.openable(address) ?: return
     try {

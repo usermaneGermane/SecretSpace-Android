@@ -47,13 +47,19 @@ class ImportTest {
     )
     private val links = listOf("", "  github.com/login ", "localhost:8080", "10.0.0.1:443/x", "javascript:alert(1)",
         "mailto:x@y", "http://", "https://[::1]:443/x", "ftp://a.example", "a b", "1http://x.example",
-        "HTTPS://Example.COM/", "https://user@host.example:8443/p?q#f", "https://:80", "x".repeat(2049))
+        "HTTPS://Example.COM/", "https://user@host.example:8443/p?q#f", "https://:80", "x".repeat(2049),
+        // 5.1.5: ssh://, sftp:// and rdp:// are kept, every other scheme still refused.
+        "ssh://192.168.222.133", " SSH://user@host:2222 ", "sftp://me@files.example.com:2022/home/me", "rdp://10.0.0.5",
+        "ssh://[fe80::1]:22", "ssh://", "rdp://:3389", "ssh:192.168.222.133", "sftp:host", "rdp:10.0.0.5x",
+        "ssh://host:99999", "telnet://10.0.0.5", "vnc://10.0.0.5", "sftps://host", "ssh+git://host",
+        "https://[nothex]/", "https://a[::1]/", "https://[::1/", "https://example.com:65535", "https://example.com:65536")
 
     private fun asLists(r: Importers.Result) = r.rows.map { listOf(it.site, it.username, it.password, it.notes, it.totp, it.url) }
 
     @Test fun webAddressesAsOnThePc() {
         assertEquals("https://github.com/login" to "", Weblink.clean("github.com/login"))
-        assertEquals("only http:// and https:// addresses can be links.", Weblink.clean("javascript:alert(1)").second)
+        assertEquals("only http://, https://, ssh://, sftp:// and rdp:// addresses can be saved.",
+            Weblink.clean("javascript:alert(1)").second)
         assertEquals(null, Weblink.openable("file:///etc/passwd"))
         assertEquals("https://localhost:8080", Weblink.openable("localhost:8080"))
     }
@@ -141,15 +147,18 @@ class ImportTest {
         // A quote inside a password, as Chrome writes it: doubled. (The PC's csv.Sniffer may decide the
         // file has no doubled quotes and read `"a""b"` as `a"b"`; the phone reads it as the format says.)
         val parsed = Importers.parse("chrome.csv", corpus.getValue("chrome.csv") + "GitHub,,alice,\"p,w1\",\r\n" +
-            "Quote,,q,\"a\"\"b\",\r\njavascript,javascript:alert(1),x,y,\r\n")
+            "Quote,,q,\"a\"\"b\",\r\njavascript,javascript:alert(1),x,y,\r\n" +
+            "Server,SSH://192.168.222.133,root,s5h,\r\nFiles,ftp://files.example,f,tp,\r\n")
         val plan = open.planImport(p, parsed)
         assertEquals(2, plan.duplicates, "the one already here, and the one twice in the file")
-        assertEquals(listOf("mail.example.com", "Quote", "javascript"), plan.rows.map { it.site })
-        assertEquals(3, open.importRows(p, plan.rows))
+        assertEquals(listOf("mail.example.com", "Quote", "javascript", "Server", "Files"), plan.rows.map { it.site })
+        assertEquals(5, open.importRows(p, plan.rows))
         val byName = Entries.accountsOf(open.data.getValue(p)).associateBy { it["site"] }
         assertEquals("https://mail.example.com/", byName.getValue("mail.example.com")["url"])
         assertEquals("a\"b", byName.getValue("Quote")["password"])
         assertEquals("", Py.text(byName.getValue("javascript"), "url"), "a non-web address is not kept as a link")
+        assertEquals("ssh://192.168.222.133", Py.text(byName.getValue("Server"), "url"), "an ssh address is kept, as on the PC")
+        assertEquals("", Py.text(byName.getValue("Files"), "url"), "an ftp address is still dropped")
         assertEquals(0, open.planImport(p, parsed).rows.size)
     }
 }

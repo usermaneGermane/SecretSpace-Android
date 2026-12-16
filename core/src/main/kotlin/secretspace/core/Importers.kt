@@ -3,46 +3,153 @@ package secretspace.core
 import kotlinx.serialization.json.Json
 
 /**
- * An entry's web address (the PC's weblink.py): only http and https are
- * ever links. The address comes from the vault, and a shared vault can be
+ * An entry's address (the PC's weblink.py). The field takes web addresses
+ * (http, https) and, since 5.1.5, the addresses of an SSH, SFTP or
+ * remote-desktop login (ssh, sftp, rdp). Only http and https are ever
+ * opened; an ssh://, sftp:// or rdp:// address is shown and copied, never
+ * handed to a browser or another app, and autofill never offers its entry
+ * (Matching). The address comes from the vault, and a shared vault can be
  * written by other people.
  */
 object Weblink {
     const val MAX_CHARS = 2048
     private val SCHEME = Regex("[A-Za-z][A-Za-z0-9+.-]*")
 
-    /** (address to store, problem for the form or ""): weblink.clean. */
+    /** The schemes a link may use: the only ones ever opened. */
+    val SCHEMES = listOf("http", "https")
+
+    /** Schemes the field also takes, for copying only: never opened, never offered by autofill. */
+    val COPY_ONLY_SCHEMES = listOf("ssh", "sftp", "rdp")
+
+    /** Every scheme the field takes. */
+    val ALLOWED_SCHEMES = SCHEMES + COPY_ONLY_SCHEMES
+
+    /** What the form says about any other scheme. */
+    const val SCHEME_PROBLEM = "only http://, https://, ssh://, sftp:// and rdp:// addresses can be saved."
+
+    /**
+     * (address to store, problem for the form or ""): weblink.clean. A bare
+     * github.com/login gets https:// in front; an ssh://, sftp:// or rdp://
+     * address is kept as typed, its scheme in lower case.
+     */
     fun clean(text: String?): Pair<String, String> {
         var value = (text ?: "").trim()
         if (value.isEmpty()) return "" to ""
         if (value.length > MAX_CHARS) return value to "the address is too long."
-        if (value.any { Character.isWhitespace(it) || Character.isSpaceChar(it) }) return value to "a web address has no spaces."
+        if (value.any { Character.isWhitespace(it) || Character.isSpaceChar(it) }) return value to "an address has no spaces."
         if ("://" !in value) {
             val scheme = if (":" in value) value.substringBefore(":").lowercase() else ""
             // "localhost:8080" and "10.0.0.1:443" are a host and a port, not a scheme.
             if (scheme.isNotEmpty() && !value.substringAfter(":").take(1).let { it.isNotEmpty() && it[0].isDigit() }) {
-                return value to "only http:// and https:// addresses can be links."
+                return value to SCHEME_PROBLEM
             }
             value = "https://$value"
         }
-        val scheme = value.substringBefore(":").takeIf { SCHEME.matches(it) }?.lowercase() ?: ""
-        if (scheme != "http" && scheme != "https") return value to "only http:// and https:// addresses can be links."
-        if (hostname(value).isNullOrEmpty()) return value to "the address has no site name in it."
+        // urlsplit: the scheme, and the host and port of what follows "//".
+        val scheme = value.substringBefore(":").takeIf { ":" in value && SCHEME.matches(it) }?.lowercase() ?: ""
+        val host = try {
+            if (scheme.isEmpty()) null else hostAndPort(value.substring(scheme.length + 1))
+        } catch (e: IllegalArgumentException) {
+            // A port that is not a number ("ssh:10.0.0.5" read as host "ssh"), or out of range.
+            return value to "the address cannot be read."
+        }
+        if (scheme !in ALLOWED_SCHEMES) return value to SCHEME_PROBLEM
+        if (host.isNullOrEmpty()) return value to "the address has no site or host name in it."
+        if (scheme in COPY_ONLY_SCHEMES) value = scheme + value.substring(scheme.length)
         return value to ""
     }
 
-    /** The address if it is safe to hand to a browser, else null. */
-    fun openable(address: String?): String? = clean(address).let { (v, problem) -> v.takeIf { it.isNotEmpty() && problem.isEmpty() } }
+    /** The scheme of a stored address, lower case ("" when it has none). */
+    fun scheme(address: String?): String {
+        val value = (address ?: "").trim()
+        if ("://" !in value) return ""
+        return value.substringBefore("://").lowercase()
+    }
 
-    /** urlsplit(value).hostname, for an address with a scheme. */
-    private fun hostname(value: String): String? {
-        val rest = value.substringAfter(":")
+    /** Is this an ssh://, sftp:// or rdp:// address: shown and copied, never opened? */
+    fun copyOnly(address: String?): Boolean = scheme(address) in COPY_ONLY_SCHEMES
+
+    /** The address if it is safe to hand to a browser, else null: only ever an http or https address. */
+    fun openable(address: String?): String? {
+        val (value, problem) = clean(address)
+        if (value.isEmpty() || problem.isNotEmpty()) return null
+        if (value.substringBefore(":").lowercase() !in SCHEMES) return null
+        return value
+    }
+
+    /** The address as the field would store it, or "" when the field would refuse it (for imports). */
+    fun storable(address: String?): String = clean(address).let { (value, problem) -> if (problem.isEmpty()) value else "" }
+
+    /**
+     * urlsplit(...).hostname of what follows the scheme's colon, reading
+     * .port as well: IllegalArgumentException where Python raises
+     * ValueError (a bad port, or brackets that are not an IPv6 address).
+     * null when there is no "//" (no host).
+     */
+    private fun hostAndPort(rest: String): String? {
         if (!rest.startsWith("//")) return null
         val netloc = rest.substring(2).takeWhile { it != '/' && it != '?' && it != '#' }
-        val host = netloc.substringAfterLast('@')
-        val name = if (host.startsWith("[")) host.substringAfter("[").substringBefore("]")
-            else host.substringBefore(":")
+        if (('[' in netloc) != (']' in netloc)) throw IllegalArgumentException("Invalid IPv6 URL")
+        val hostinfo = netloc.substringAfterLast('@')
+        val name: String
+        val port: String
+        if ('[' in hostinfo) {
+            if (!hostinfo.startsWith("[")) throw IllegalArgumentException("Invalid IPv6 URL")
+            name = hostinfo.substring(1).substringBefore("]")
+            val after = hostinfo.substringAfter("]", "")
+            if (after.isNotEmpty() && !after.startsWith(":")) throw IllegalArgumentException("Invalid IPv6 URL")
+            if (!Ip.isV6(name.substringBefore('%'))) throw IllegalArgumentException("Invalid IPv6 URL")
+            port = after.removePrefix(":")
+        } else {
+            name = hostinfo.substringBefore(":")
+            port = hostinfo.substringAfter(":", "")
+        }
+        if (port.isNotEmpty()) {
+            if (!port.all { it in '0'..'9' }) throw IllegalArgumentException("Port could not be cast to integer value")
+            if (port.trimStart('0').length > 5 || (port.toIntOrNull() ?: Int.MAX_VALUE) > 65535) {
+                throw IllegalArgumentException("Port out of range 0-65535")
+            }
+        }
         return name.lowercase().ifEmpty { null }
+    }
+}
+
+/** IP addresses as Python's ipaddress.ip_address reads them, without asking DNS. */
+object Ip {
+    /** A dotted IPv4 address: four numbers 0-255, no leading zeros. */
+    fun isV4(text: String): Boolean {
+        val parts = text.split('.')
+        return parts.size == 4 && parts.all { p ->
+            p.isNotEmpty() && p.length <= 3 && p.all { it in '0'..'9' } && (p.length == 1 || p[0] != '0') && p.toInt() <= 255
+        }
+    }
+
+    /** An IPv6 address: up to eight hex groups, one "::" at most, an IPv4 address as the last two allowed. */
+    fun isV6(text: String): Boolean {
+        if (text.isEmpty() || text.count { it == ':' } < 2) return false
+        val halves = text.split("::")
+        if (halves.size > 2) return false
+        fun groups(part: String): List<String> = if (part.isEmpty()) emptyList() else part.split(':')
+        val head = groups(halves[0])
+        val tail = if (halves.size == 2) groups(halves[1]) else emptyList()
+        val all = head + tail
+        var count = 0
+        all.forEachIndexed { i, g ->
+            if (i == all.lastIndex && '.' in g) {
+                if (!isV4(g)) return false
+                count += 2
+            } else {
+                if (g.isEmpty() || g.length > 4 || !g.all { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' }) return false
+                count += 1
+            }
+        }
+        return if (halves.size == 2) count < 8 else count == 8
+    }
+
+    /** ipaddress.ip_address(host.strip("[]")) succeeds. */
+    fun isIp(host: String): Boolean {
+        val h = host.trim('[', ']')
+        return isV4(h) || isV6(h)
     }
 }
 

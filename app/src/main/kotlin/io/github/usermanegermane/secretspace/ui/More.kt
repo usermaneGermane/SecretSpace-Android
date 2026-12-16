@@ -197,7 +197,7 @@ fun ConflictDialog(state: AppState, question: Question) {
                         if (c.local != null && c.remote != null) {
                             val differ = secretspace.core.Entries.changedFields(c.local!!, c.remote!!)
                             if (differ.isNotEmpty()) Muted("Differs in: " + differ.joinToString(", ") {
-                                if (it == "site") "name" else if (it == "totp") "2FA" else if (it == "url") "web address" else it
+                                if (it == "site") "name" else if (it == "totp") "2FA" else if (it == "url") "address" else it
                             }, style = Type.caption)
                         }
                         side("Here", c.local)

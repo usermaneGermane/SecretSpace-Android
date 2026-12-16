@@ -24,7 +24,7 @@ class ActivityTest {
         assertEquals("added “Mail”", Changelog.describe(mapOf("action" to "added", "title" to "Mail")))
         assertEquals("changed the username and password of “Mail”", Changelog.describe(mapOf("action" to "edited",
             "title" to "Mail", "fields" to listOf("username", "password"))))
-        assertEquals("changed the name, 2FA and web address of “an entry”", Changelog.describe(mapOf("action" to "edited",
+        assertEquals("changed the name, 2FA and address of “an entry”", Changelog.describe(mapOf("action" to "edited",
             "title" to "", "fields" to listOf("site", "totp", "nonsense", "url"))))
         assertEquals("changed the details of “X”", Changelog.describe(mapOf("action" to "edited", "title" to "X")))
         assertEquals("added 0 entries at once (an import)", Changelog.describe(mapOf("action" to "imported")))
