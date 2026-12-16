@@ -91,8 +91,10 @@ fun EditScreen(state: AppState, vaultId: String, entryId: String?) {
                 Meter(label, fraction)
                 QuietButton("Generate a password…", { generating = true })
                 Gap(Sp.s)
-                Field("Web address", url, { url = it }, keyboard = KeyboardType.Uri, error = urlProblem.isNotEmpty(),
-                    supporting = urlProblem.ifEmpty { "Optional, e.g. github.com/login" }.replaceFirstChar { it.uppercase() })
+                Field("Address", url, { url = it }, keyboard = KeyboardType.Uri, error = urlProblem.isNotEmpty(),
+                    placeholder = "e.g. github.com/login or ssh://192.168.1.10",
+                    supporting = urlProblem.ifEmpty { "Optional: a web address, or an ssh://, sftp:// or rdp:// one" }
+                        .replaceFirstChar { it.uppercase() })
             }
             Gap(Sp.m)
             Card {

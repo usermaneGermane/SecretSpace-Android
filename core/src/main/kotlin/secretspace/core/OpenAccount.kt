@@ -269,9 +269,9 @@ class OpenAccount(val account: Account) {
         return ImportPlan(fresh, duplicates, parsed.dropped)
     }
 
-    /** Add the planned rows in one change (one line in the log for many); a non-web address is not kept. */
+    /** Add the planned rows in one change (one line in the log for many); an address the field would refuse is not kept (ssh://, sftp:// and rdp:// are). */
     fun importRows(vaultId: String, rows: List<Importers.Row>): Int = change(vaultId) { d ->
-        for (r in rows) Entries.addAccount(d, r.site, r.username, r.password, r.notes, r.totp, Weblink.openable(r.url) ?: "")
+        for (r in rows) Entries.addAccount(d, r.site, r.username, r.password, r.notes, r.totp, Weblink.storable(r.url))
         rows.size
     }
 

@@ -428,7 +428,7 @@ object Changelog {
 
     // ------------------------------------------------------------------ for the screen
     private val FIELD_LABELS = mapOf("site" to "name", "username" to "username", "password" to "password",
-        "notes" to "notes", "totp" to "2FA", "url" to "web address")
+        "notes" to "notes", "totp" to "2FA", "url" to "address")
 
     /** A line as a sentence without its author: “changed the password of “Mail”” (changelog.describe). */
     fun describe(line: Map<String, Any?>): String {

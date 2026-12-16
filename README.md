@@ -1,10 +1,11 @@
 # SecretSpace for Android
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 5.1.4: everything the PC app
+a password manager with its own sync server. **Version 5.1.5: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 5.1.4: [a faster sync](#new-in-514-a-faster-sync);
+apps. New in 5.1.5: [the Address field also takes ssh://, sftp:// and rdp://](#new-in-515-the-address-field-takes-ssh-sftp-and-rdp);
+in 5.1.4: [a faster sync](#new-in-514-a-faster-sync);
 in 5.1.3: [fingerprint unlock right after the app starts](#new-in-513-fingerprint-unlock-right-after-the-app-starts);
 in 5.1.2: [a link to the server's admin page](#new-in-512-open-server-admin-page);
 in 5.1.1: [each vault's short id](#new-in-511-each-vaults-short-id),
@@ -52,6 +53,33 @@ on your own network. The iPhone app is a separate project.
 | 23. *Open server admin page* in Settings → Sync server, when the server has one | done (5.1.2) |
 | 24. Fingerprint / face / PIN unlock right after the app starts, not only after a lock | done (5.1.3) |
 | 25. A faster sync: one login per sync, member lists once, vaults in step not downloaded, one connection | done (5.1.4) |
+| 26. The Address field also takes ssh://, sftp:// and rdp:// (copy only); an IP address autofills only itself | done (5.1.5) |
+
+## New in 5.1.5: the Address field takes ssh://, sftp:// and rdp://
+
+As on the PC (Windows and Linux 5.2.1): an entry's *Web address* is now
+called **Address**, and besides a web address (`https://…`, `http://…`, or
+a bare `github.com/login`, which gets `https://` in front) it takes the
+address of an SSH, SFTP or remote-desktop login: `ssh://192.168.222.133`,
+`ssh://user@host:2222`, `sftp://host/path`, `rdp://10.0.0.5`. It is kept
+as typed (the scheme in lower case) and shown in full, with **Copy** only:
+
+- **never opened:** an `ssh://`, `sftp://` or `rdp://` address has no
+  **Open**; it is never handed to a browser or another app. Only `http://`
+  and `https://` addresses open.
+- **never autofilled:** autofill never suggests such an entry, on any site
+  or app, not even one on the same host or IP address.
+- **nothing else:** every other scheme (`ftp:`, `file:`, `mailto:`,
+  `javascript:` and the like) is refused, as before, and every address needs
+  a host. An import keeps an `ssh://`, `sftp://` or `rdp://` address, and
+  drops any other that is not a web address, as before.
+- **an IP address matches only itself:** autofill no longer suggests an
+  entry for `10.3` on `10.10.10.3`; an IP address is never a "subdomain" of
+  another one.
+
+The stored field is unchanged (`url`), so a vault stays readable by every
+5.x app. An older app shows such an address, but its edit form will not
+save the entry until the address is changed.
 
 ## New in 5.1.4: a faster sync
 
@@ -350,8 +378,9 @@ screen uses a colour of its own.
 - **Autofill** (Settings → Security → Autofill): in other apps and browsers
   that use Android's autofill, a login form offers "Fill from SecretSpace".
   Nothing leaves the vault until you tap it, unlock and pick the entry: the
-  entries whose web address is that site come first (an app is matched by
-  its name), and a search finds any other. New logins are not saved from
+  entries whose address is that site come first (an app is matched by
+  its name; an IP address only by itself; an `ssh://`, `sftp://` or
+  `rdp://` entry never *(5.1.5)*), and a search finds any other. New logins are not saved from
   other apps; add them in SecretSpace.
 - **Vaults** (menu → Vaults), as the PC's Vaults window: each vault with
   where it lives; make one (it goes on the server at the next Sync), rename
@@ -402,8 +431,10 @@ screen uses a colour of its own.
 - **Export** (menu → Export “…”), after a warning: CSV for another
   password manager (archived entries left out) or JSON with everything,
   byte for byte the files the PC writes.
-- A **web address** is checked as on the PC (only http and https; a bare
+- An **address** is checked as on the PC (http and https; a bare
   `github.com/login` gets `https://`), and **Open** shows it in the browser.
+  An `ssh://`, `sftp://` or `rdp://` address is kept too, with **Copy**
+  only: never opened *(5.1.5)*.
 - **Settings**, as on the PC: **Appearance** (as the phone is set, light or
   dark); **Lock** (as soon as you leave the app, or after 1 to 60 minutes
   away); **Sync when I unlock** (a full sync, off until you turn it on;
@@ -416,7 +447,7 @@ screen uses a colour of its own.
   **Download**, which opens its APK (only a file of this app's own GitHub
   releases) in your browser; you open the downloaded file to install it.
 - **Sort** the list by date or name (above the list), remembered. Search
-  finds an entry by its name, username or web address, as on the PC.
+  finds an entry by its name, username or address, as on the PC.
 - **All vaults** (the vault menu above the list): every vault's entries in
   one list, each row naming its vault, searched and sorted together. A new
   entry asks which vault it goes to, as the PC's *Add an entry* does.
