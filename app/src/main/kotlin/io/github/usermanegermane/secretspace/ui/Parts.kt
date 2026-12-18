@@ -221,7 +221,10 @@ fun RowCard(name: String, line: String, onClick: () -> Unit, modifier: Modifier 
 fun Field(label: String, value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier,
           secret: Boolean = false, singleLine: Boolean = true, keyboard: KeyboardType = KeyboardType.Text,
           supporting: String? = null, enabled: Boolean = true, placeholder: String? = null,
-          error: Boolean = false, showLabel: Boolean = true, mono: Boolean = false) {
+          error: Boolean = false, showLabel: Boolean = true, mono: Boolean = false,
+          onShow: ((reveal: () -> Unit) -> Unit)? = null) {
+    // ``onShow``, when given, is asked before Show shows a secret field: it calls ``reveal`` if it may
+    // (perhaps later, after the master password). Hide never asks.
     var shown by remember { mutableStateOf(false) }
     Column(modifier.fillMaxWidth().padding(vertical = Sp.s - 2.dp)) {
         if (showLabel) Text(label, style = Type.smallBold, color = Look.c.muted, modifier = Modifier.padding(bottom = 6.dp))
@@ -235,7 +238,9 @@ fun Field(label: String, value: String, onChange: (String) -> Unit, modifier: Mo
             keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else keyboard,
                 autoCorrectEnabled = !secret && keyboard == KeyboardType.Text),
             trailingIcon = if (secret) ({
-                TextButton(onClick = { shown = !shown }) {
+                TextButton(onClick = {
+                    if (shown || onShow == null) shown = !shown else onShow { shown = true }
+                }) {
                     Text(if (shown) "Hide" else "Show", style = Type.label, color = Look.c.muted)
                 }
             }) else null,
