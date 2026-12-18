@@ -1,10 +1,11 @@
 # SecretSpace for Android
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 5.1.5: everything the PC app
+a password manager with its own sync server. **Version 5.1.6: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 5.1.5: [the Address field also takes ssh://, sftp:// and rdp://](#new-in-515-the-address-field-takes-ssh-sftp-and-rdp);
+apps. New in 5.1.6: [the 2FA secret is hidden in the edit screen](#new-in-516-the-2fa-secret-is-hidden-in-the-edit-screen);
+in 5.1.5: [the Address field also takes ssh://, sftp:// and rdp://](#new-in-515-the-address-field-takes-ssh-sftp-and-rdp);
 in 5.1.4: [a faster sync](#new-in-514-a-faster-sync);
 in 5.1.3: [fingerprint unlock right after the app starts](#new-in-513-fingerprint-unlock-right-after-the-app-starts);
 in 5.1.2: [a link to the server's admin page](#new-in-512-open-server-admin-page);
@@ -54,6 +55,24 @@ on your own network. The iPhone app is a separate project.
 | 24. Fingerprint / face / PIN unlock right after the app starts, not only after a lock | done (5.1.3) |
 | 25. A faster sync: one login per sync, member lists once, vaults in step not downloaded, one connection | done (5.1.4) |
 | 26. The Address field also takes ssh://, sftp:// and rdp:// (copy only); an IP address autofills only itself | done (5.1.5) |
+| 27. The 2FA secret is hidden in the edit screen; Show asks for the master password when one is saved | done (5.1.6) |
+
+## New in 5.1.6: the 2FA secret is hidden in the edit screen
+
+As on the PC (Windows and Linux 5.3.0): the edit screen showed an entry's
+2FA secret in clear text. It is now hidden like the password, with
+**Show** / **Hide**:
+
+- **a saved secret** (editing an entry that has one) is shown only after
+  the master password, asked every time, as the entry's 2FA code; the
+  fingerprint does not count. The note under the field says so: "Hidden like
+  the password. Show asks for your master password."
+- **a secret being typed** (a new entry, an entry with none, the field
+  emptied first, or one scanned from the site's QR code) is your own and
+  shows at once, without asking. The note says "Hidden like the password."
+- **Hide** never asks.
+
+Nothing else on the screen changed, and the stored secret is unchanged.
 
 ## New in 5.1.5: the Address field takes ssh://, sftp:// and rdp://
 
@@ -459,7 +478,9 @@ screen uses a colour of its own.
   the PC; leaving the entry or locking hides it again), the web
   address and notes; earlier versions, which can be put back.
 - Add and edit entries, with the password generator and the strength meter; a
-  2FA secret typed in or **scanned from the site's QR code** (phone only).
+  2FA secret typed in or **scanned from the site's QR code** (phone only),
+  hidden like the password: a saved one shows only after the master
+  password, every time *(5.1.6)*.
 - Archive, restore, delete for good, and the archive's keep-for setting.
 - Move an entry to another vault.
 - Sync, with the same questions as on the PC when both sides changed an entry.

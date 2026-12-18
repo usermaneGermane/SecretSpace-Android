@@ -71,6 +71,8 @@ fun EditScreen(state: AppState, vaultId: String, entryId: String?) {
     val choices = if (entryId == null) open.vaults().filter { it.canWrite } else emptyList()
     var generating by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
+    val secretRule = remember { TotpSecretRule(Py.text(entry, "totp")) }
+    var askingSecret by remember { mutableStateOf<(() -> Unit)?>(null) }
     val totpProblem = Totp.check(totp)
     val (cleanUrl, urlProblem) = Weblink.clean(url)
     val back = { state.screen = if (entryId == null) Screen.Vault else Screen.Entry(vaultId, entryId) }
@@ -98,8 +100,12 @@ fun EditScreen(state: AppState, vaultId: String, entryId: String?) {
             }
             Gap(Sp.m)
             Card {
-                Field("2FA secret", totp, { totp = it }, error = totpProblem.isNotEmpty(), supporting = totpProblem.ifEmpty {
-                    "The text under the site's QR code, or an otpauth:// link" })
+                // Hidden like the password (5.1.6, the PC's 5.3.0): a saved secret shows only after the
+                // master password, every time; one being typed shows at once.
+                Field("2FA secret", totp, { totp = it; secretRule.typed(it) }, secret = true,
+                    error = totpProblem.isNotEmpty(), placeholder = "the secret or otpauth:// link the site shows",
+                    supporting = totpProblem.ifEmpty { secretRule.hint },
+                    onShow = { reveal -> if (secretRule.needsPassword(totp)) askingSecret = reveal else reveal() })
                 QuietButton("Scan the QR code", { scanning = true })
                 Gap(Sp.s)
                 Field("Notes", notes, { notes = it }, singleLine = false)
@@ -124,7 +130,12 @@ fun EditScreen(state: AppState, vaultId: String, entryId: String?) {
     if (scanning) ScanDialog(state, { scanning = false }) { found ->
         scanning = false
         val problem = Totp.check(found)
-        if (problem.isEmpty()) totp = found else state.say("That QR code is not a 2FA code: $problem")
+        if (problem.isEmpty()) { totp = found; secretRule.replaced() } else state.say("That QR code is not a 2FA code: $problem")
+    }
+    askingSecret?.let { reveal ->
+        MasterPasswordDialog(state, "Show 2FA secret", "Enter your master password to see the 2FA secret of " +
+            "“${Py.text(entry, "site").take(40)}”. SecretSpace asks every time.", "Show secret",
+            { askingSecret = null }) { reveal() }
     }
 }
 

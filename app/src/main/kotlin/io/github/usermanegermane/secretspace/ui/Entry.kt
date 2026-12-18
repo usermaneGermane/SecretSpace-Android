@@ -200,30 +200,40 @@ private fun TotpCard(state: AppState, site: String, stored: String, onCopy: (Str
             }
         }
     }
-    if (asking) {
-        var password by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { asking = false }, containerColor = Look.c.card, shape = Radius.dialog,
-            title = { Text("Show 2FA code", style = Type.heading) },
-            text = { Column {
-                Text("Enter your master password to see the code for “${site.take(40)}”. SecretSpace asks every time.",
-                    style = Type.body, color = Look.c.muted)
-                Gap(Sp.s)
-                Field("Master password", password, { password = it }, secret = true)
-            } },
-            confirmButton = { MainButton("Show code", {
-                val typed = password
-                asking = false
-                state.run("Checking…") {
-                    val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                        state.open?.account?.checkPassword(typed) == true
-                    }
-                    if (ok) shown = true else state.say("That is not the master password.")
+    if (asking) MasterPasswordDialog(state, "Show 2FA code",
+        "Enter your master password to see the code for “${site.take(40)}”. SecretSpace asks every time.",
+        "Show code", { asking = false }) { shown = true }
+}
+
+/**
+ * The master password, typed again before a 2FA value is shown: the entry's
+ * code, and since 5.1.6 the edit screen's saved 2FA secret. Asked every time;
+ * the fingerprint does not count. ``onOk`` runs only when it is right.
+ */
+@Composable
+fun MasterPasswordDialog(state: AppState, title: String, message: String, action: String,
+                         onDismiss: () -> Unit, onOk: () -> Unit) {
+    var password by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss, containerColor = Look.c.card, shape = Radius.dialog,
+        title = { Text(title, style = Type.heading) },
+        text = { Column {
+            Text(message, style = Type.body, color = Look.c.muted)
+            Gap(Sp.s)
+            Field("Master password", password, { password = it }, secret = true)
+        } },
+        confirmButton = { MainButton(action, {
+            val typed = password
+            onDismiss()
+            state.run("Checking…") {
+                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    state.open?.account?.checkPassword(typed) == true
                 }
-            }, enabled = password.isNotEmpty()) },
-            dismissButton = { QuietButton("Cancel", { asking = false }) },
-        )
-    }
+                if (ok) onOk() else state.say("That is not the master password.")
+            }
+        }, enabled = password.isNotEmpty()) },
+        dismissButton = { QuietButton("Cancel", onDismiss) },
+    )
 }
 
 @Composable
