@@ -33,6 +33,15 @@ checks = {
     "signature checks": ac.verify(ac.signing_key_of(keyset), b"hello", made["signature"]),
 }
 
+# -- 5.1.7: a Secret Key record locked to the phone ("device") makes the PC ask for the Emergency Kit
+import secret_store                                            # noqa: E402
+
+try:
+    secret_store.unprotect(made["device_record"], made["username"], made["password"])
+    checks["a record locked to the phone: the PC asks for the Emergency Kit"] = False
+except secret_store.Unavailable:
+    checks["a record locked to the phone: the PC asks for the Emergency Kit"] = made["device_record"]["scheme"] == "device"
+
 # -- post-quantum (DESIGN-PQC.md §7): keys, signatures and hybrid wraps made on Android
 from cryptography.hazmat.primitives.asymmetric import mldsa                  # noqa: E402
 

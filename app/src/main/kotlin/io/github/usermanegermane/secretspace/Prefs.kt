@@ -28,6 +28,9 @@ object Prefs {
         private set
     var checkUpdates by mutableStateOf(false)
         private set
+    /** The accounts whose one notice about the Secret Key and this phone (5.1.7) waits to be read. */
+    var phoneLockNotices by mutableStateOf(emptySet<String>())
+        private set
 
     private fun store(context: Context) = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -37,6 +40,28 @@ object Prefs {
         sortOrder = p.getString("sort_order", null)?.takeIf { v -> SORT_ORDERS.any { it.first == v } } ?: "modified_desc"
         lockMinutes = p.getInt("lock_minutes", DEFAULT_LOCK_MINUTES).takeIf { it in LOCK_CHOICES } ?: DEFAULT_LOCK_MINUTES
         checkUpdates = p.getBoolean("check_updates", false)
+        phoneLockNotices = notices(context).all.filterValues { it == true }.keys.toSet()
+    }
+
+    /** By username: true while the notice waits, false once it was read. */
+    private fun notices(context: Context) = context.getSharedPreferences("phone_lock_notice", Context.MODE_PRIVATE)
+
+    /** Show the notice for ``username``, unless it was read before: once per account, ever. */
+    fun phoneLockNoticeDue(context: Context, username: String) {
+        if (notices(context).contains(username)) return
+        notices(context).edit().putBoolean(username, true).apply()
+        phoneLockNotices += username
+    }
+
+    fun phoneLockNoticeRead(context: Context, username: String) {
+        notices(context).edit().putBoolean(username, false).apply()
+        phoneLockNotices -= username
+    }
+
+    /** The account was removed from this phone: nothing about it stays. */
+    fun phoneLockNoticeForget(context: Context, username: String) {
+        notices(context).edit().remove(username).apply()
+        phoneLockNotices -= username
     }
 
     fun setAppearance(context: Context, value: String) {

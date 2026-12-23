@@ -120,7 +120,7 @@ fun UnlockScreen(state: AppState, username: String) {
         Gap(Sp.l)
         Field("Master password", password, { password = it }, secret = true)
         if (needsKit) Field("Secret Key (Emergency Kit)", kit, { kit = it.uppercase() }, mono = true,
-            supporting = "This phone does not hold the Secret Key of this account any more.")
+            supporting = "This phone cannot read the Secret Key of this account.")
         Gap(Sp.m)
         MainButton("Unlock $chosen", { state.unlock(chosen, password, kit.ifBlank { null }) { needsKit = true } },
             Modifier.fillMaxWidth(), enabled = state.busy == null && password.isNotEmpty())

@@ -165,6 +165,7 @@ fun SettingsScreen(state: AppState) {
             Biometric.turnOff(context, name)
             state.lock()
             state.store.deleteAccount(name)
+            Prefs.phoneLockNoticeForget(context, name)
             state.home()
         }) },
         dismissButton = { QuietButton("Cancel", { removing = false }) },

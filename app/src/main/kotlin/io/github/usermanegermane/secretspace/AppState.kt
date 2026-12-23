@@ -23,8 +23,8 @@ import secretspace.core.NeedsConversion
 import secretspace.core.NewAccount
 import secretspace.core.OpenAccount
 import secretspace.core.CryptoError
+import secretspace.core.DeviceSecretStore
 import secretspace.core.Lockout
-import secretspace.core.PasswordSecretStore
 import secretspace.core.Recovery
 import secretspace.core.SecretKeyNeeded
 import java.io.File
@@ -68,7 +68,7 @@ class Question(val vaultName: String, val result: Merge.Result, val answer: Comp
  */
 class AppState(private val context: Context) {
     val home = File(context.filesDir, "home")
-    val store = AccountStore(home, PasswordSecretStore())
+    val store = AccountStore(home, DeviceSecretStore(keystoreDeviceKeys(context)))
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     var open by mutableStateOf<OpenAccount?>(null)
@@ -80,6 +80,8 @@ class AppState(private val context: Context) {
     var message by mutableStateOf<String?>(null)
     var question by mutableStateOf<Question?>(null)
         private set
+    /** The open account's one notice that its Secret Key is now locked to this phone too (5.1.7) is still to be read. */
+    val phoneLockNotice: Boolean get() = open?.let { it.account.username in Prefs.phoneLockNotices } == true
     var creating by mutableStateOf<Creating?>(null)
         private set
     /** A recovery on its way: the keyset opened with the words, then the new keys made (not written yet). */
@@ -259,6 +261,11 @@ class AppState(private val context: Context) {
         }
     }
 
+    /** Read: never shown again for this account. */
+    fun phoneLockNoticeRead() {
+        open?.let { Prefs.phoneLockNoticeRead(context, it.account.username) }
+    }
+
     fun startNewPhrase() {
         val account = open?.account ?: return
         newPhrase = Recovery.NewPhrase(account)
@@ -348,6 +355,7 @@ class AppState(private val context: Context) {
 
     private suspend fun opened(account: OpenAccount, password: String?) {
         if (password != null) Biometric.remember(context, account.account.username, password)
+        if (account.account.secretKeyUpgraded) Prefs.phoneLockNoticeDue(context, account.account.username)
         val unreadable = withContext(Dispatchers.IO) {
             val bad = account.load()
             account.autoPurge()

@@ -15,9 +15,16 @@ import java.io.File
 import java.io.IOException
 import secretspace.core.AccountCrypto as ac
 
-/** This device does not hold the account's Secret Key: ask for the Emergency Kit. */
-class SecretKeyNeeded(val username: String) :
-    Exception("Enter the Secret Key from the Emergency Kit of “$username”.")
+/**
+ * This device does not hold the account's Secret Key: ask for the Emergency
+ * Kit. ``mayPass``: its key store did not answer just now, so the same try
+ * again may do as well.
+ */
+class SecretKeyNeeded(val username: String, val mayPass: Boolean = false) : Exception(
+    if (mayPass) "The phone's key store did not answer. Try again, or enter the Secret Key from the Emergency Kit " +
+        "of “$username”."
+    else "Enter the Secret Key from the Emergency Kit of “$username”.",
+)
 
 /** An account still in the format of SecretSpace 3. The phone never converts one. */
 class NeedsConversion(val username: String) : Exception(
@@ -50,6 +57,11 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
         const val ROLE_EDITOR = "editor"
         const val ROLE_READER = "reader"
         val ROLES = listOf(ROLE_OWNER, ROLE_EDITOR, ROLE_READER)
+        /**
+         * One change of an account.json at a time: the app's window, the autofill
+         * one and work still running for an account locked meanwhile share a process.
+         */
+        private val infoLock = Any()
         /** How many characters of a vault id the server's admin page shows (accounts.SHORT_ID_LENGTH). */
         const val SHORT_ID_LENGTH = 8
 
@@ -97,14 +109,52 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
         return info
     }
 
-    internal fun writeInfo(username: String, info: JsonObject) =
+    internal fun writeInfo(username: String, info: JsonObject) = synchronized(infoLock) {
         Disk.writeText(path(username, ACCOUNT_FILE), Disk.prettyJson(info))
+    }
+
+    /**
+     * An open account's settings, written with the Secret Key record that is
+     * on disk NOW: an account opened before that record was renewed must not
+     * put its old one back. Returns what was written.
+     */
+    internal fun writeSettings(username: String, info: JsonObject): JsonObject = synchronized(infoLock) {
+        val stored = try {
+            readAnyInfo(username)["secret_key"]
+        } catch (e: Exception) {
+            null                                // not written yet, or unreadable: as the caller has it
+        }
+        (if (stored == null) info else info.with("secret_key" to stored)).also { writeInfo(username, it) }
+    }
+
+    /** Only the Secret Key record, in account.json as it is now. Returns the whole of it. */
+    private fun writeSecretRecord(username: String, record: JsonObject): JsonObject = synchronized(infoLock) {
+        readAnyInfo(username).with("secret_key" to record).also { writeInfo(username, it) }
+    }
+
+    /**
+     * After an unlock with the stored record: a better one, if this device can
+     * make one (SecretStore.upgrade). Null, and everything as it was, when it
+     * cannot, when anything fails, or when the record was changed meanwhile.
+     */
+    private fun upgradeRecord(username: String, password: String, secret: ByteArray, opened: JsonElement?): JsonObject? = try {
+        secrets.upgrade(opened, secret, username, password)?.let { better ->
+            synchronized(infoLock) {
+                if (readAnyInfo(username)["secret_key"] == opened) writeSecretRecord(username, better) else null
+            }
+        }
+    } catch (e: Exception) {
+        null
+    } catch (e: OutOfMemoryError) {             // Argon2id's 64 MB, on a phone short of memory
+        null
+    }
 
     /**
      * Open an account: [SecretKeyNeeded] when this device does not hold the
      * Secret Key and none was given, CryptoError("Wrong master password or
      * Secret Key.") for a wrong one. A Secret Key typed in is stored once it
-     * has opened the account.
+     * has opened the account. A stored one is renewed when this device can
+     * keep it better now ([Account.secretKeyUpgraded]); that never fails an unlock.
      */
     fun unlock(username: String, password: String, secretKeyText: String? = null): Account {
         var info = readAnyInfo(username)
@@ -114,14 +164,17 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
         val secret = typed ?: try {
             secrets.unprotect(info["secret_key"], username, password)
         } catch (e: SecretKeyUnavailable) {
-            throw SecretKeyNeeded(username)
+            throw SecretKeyNeeded(username, e.mayPass)
         }
         val opened = ac.unlockAccount(username, password, secret, sealed)
+        var upgraded = false
         if (typed != null) {
-            info = info.with("secret_key" to secrets.protect(typed, username, password))
-            writeInfo(username, info)
+            info = writeSecretRecord(username, secrets.protect(typed, username, password))
+        } else upgradeRecord(username, password, secret, info["secret_key"])?.let {
+            info = it
+            upgraded = true
         }
-        return Account(this, username, info, opened.keyset, secret, opened.loginKey)
+        return Account(this, username, info, opened.keyset, secret, opened.loginKey, upgraded)
     }
 
     /**
@@ -133,7 +186,7 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
         return try {
             secrets.unprotect(info["secret_key"], username, password)
         } catch (e: SecretKeyUnavailable) {
-            throw SecretKeyNeeded(username)
+            throw SecretKeyNeeded(username, e.mayPass)
         } catch (e: CryptoError) {
             throw SecretKeyNeeded(username)
         }
@@ -179,7 +232,6 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
         return Account(this, username, info, keyset, secret, loginKey)
     }
 
-    /** Remove the account's folder. The caller has checked the password. */
     /** The recovery copy on this phone (an account in the format of SecretSpace 3 is not opened here). */
     fun readRecoveryCopy(username: String): String {
         if (readAnyInfo(username).int("format") == OLD_ACCOUNT_FORMAT) throw NeedsConversion(username)
@@ -196,13 +248,15 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
         if (info.int("format") == OLD_ACCOUNT_FORMAT) throw NeedsConversion(username)
         Disk.writeText(path(username, KEYSET_FILE), sealedKeyset)
         Disk.writeText(path(username, RECOVERY_FILE), sealedRecovery)
-        writeInfo(username, info.with("secret_key" to secrets.protect(secret, username, password)))
+        writeSecretRecord(username, secrets.protect(secret, username, password))
     }
 
+    /** Remove the account's folder, and its device key. The caller has checked the password. */
     fun deleteAccount(username: String) {
         val folder = accountDir(username)
         if (!File(folder, ACCOUNT_FILE).isFile) throw NoSuchElementException("There is no account “$username” on this device.")
         folder.deleteRecursively()
+        secrets.forget(username)
     }
 }
 
@@ -300,6 +354,8 @@ class Account internal constructor(
     private val secret: ByteArray,
     /** What logs this account in to its server; only ever in memory. */
     var loginKey: ByteArray?,
+    /** This unlock renewed how the Secret Key is kept: it is now locked to this device too. */
+    val secretKeyUpgraded: Boolean = false,
 ) {
     var info: JsonObject = info
         private set
@@ -316,8 +372,7 @@ class Account internal constructor(
     val secretKeyText: String get() = ac.formatSecretKey(secret)
 
     private fun writeInfo(fresh: JsonObject) {
-        store.writeInfo(username, fresh)
-        info = fresh
+        info = store.writeSettings(username, fresh)
     }
 
     /** Settings that are this device's own (sync on unlock and the like). */
@@ -605,7 +660,8 @@ class Account internal constructor(
         beforeWrite?.invoke(sealed, login)
         val fresh = info.with("secret_key" to store.secrets.protect(secret, username, newPassword))
         Disk.writeText(store.path(username, AccountStore.KEYSET_FILE), sealed)
-        writeInfo(fresh)
+        store.writeInfo(username, fresh)                // with the new record, unlike writeInfo above
+        info = fresh
         loginKey = login
     }
 

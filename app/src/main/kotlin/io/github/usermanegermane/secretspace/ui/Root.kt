@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
@@ -19,6 +20,21 @@ import androidx.compose.ui.Modifier
 import io.github.usermanegermane.secretspace.AppState
 import io.github.usermanegermane.secretspace.Screen
 
+/** Once per account, after 5.1.7 renewed how its Secret Key is kept. Only OK closes it. */
+@Composable
+private fun PhoneLockNotice(state: AppState) {
+    AlertDialog(
+        onDismissRequest = { }, containerColor = Look.c.card, shape = Radius.dialog,
+        title = { Text("Your Secret Key is now locked to this phone", style = Type.heading) },
+        text = {
+            Text("With the master password alone, a copy of the app's files no longer opens anywhere else. " +
+                "Unlocking stays the same.\n\nKeep your Emergency Kit: you need it on a new phone, or if this one is " +
+                "reset. You can save it again in Settings.", style = Type.body, color = Look.c.muted)
+        },
+        confirmButton = { MainButton("OK", { state.phoneLockNoticeRead() }) },
+    )
+}
+
 /** The screen the state names, the line saying what runs, messages, and a sync's question. */
 @Composable
 fun Root(state: AppState) {
@@ -30,6 +46,7 @@ fun Root(state: AppState) {
         }
     }
     state.question?.let { ConflictDialog(state, it) }
+    if (state.phoneLockNotice && state.question == null && state.busy == null) PhoneLockNotice(state)
     Scaffold(containerColor = Look.c.bg, snackbarHost = {
         SnackbarHost(snackbar) { data ->
             // A toast as on the PC: the card colour, the text colour, a quiet Dismiss.

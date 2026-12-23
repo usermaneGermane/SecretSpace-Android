@@ -35,6 +35,14 @@ class ExportForPcTest {
             put("sealed_name", ac.sealVaultName(key, id, "Wörk ✓"))
             put("phrase", phrase); put("sealed_recovery", ac.sealRecovery(phrase, "alex", keyset))
             put("signature", ac.sign(keyset, "hello".toByteArray()))
+            // 5.1.7: the stored Secret Key as this phone keeps it, which no PC can open
+            val phoneOnly = object : DeviceKeys {
+                private val key = ac.randomBytes(32)
+                override fun existing(username: String) = key
+                override fun obtain(username: String) = key
+                override fun delete(username: String) {}
+            }
+            put("device_record", DeviceSecretStore(phoneOnly, PasswordSecretStore(1, 64, 1)).protect(secret, "alex", "pässwörd ﬁ"))
         }
         File("build/made-on-android.json").writeText(out.toString(), Charsets.UTF_8)
     }
