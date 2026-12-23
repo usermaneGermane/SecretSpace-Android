@@ -2,6 +2,20 @@
 
 Every released version of SecretSpace-Android, newest first. Built from the [GitHub releases](https://github.com/usermaneGermane/SecretSpace-Android/releases). Download, install and checksum notes are left out: they are on each release page. Pre-releases (test versions) are marked.
 
+## [5.1.7](https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v5.1.7) - 2026-12-23
+
+**SecretSpace for Android 5.1.7:** the Secret Key is now locked to your phone too.
+
+- **Before:** the phone kept your account's Secret Key sealed under the master password only. Someone with a copy of the app's files could try passwords on them, on their own computer.
+- **Now** the stored Secret Key opens only with the master password **and** a key kept by the phone's own key store (Android Keystore), which cannot be copied out. A copy of the files alone is no longer enough to try passwords.
+- **Nothing to do:** an account already on the phone is changed at its next unlock, and the app says so once. Unlocking, fingerprint and autofill work as before; a changed screen lock or fingerprint does not matter.
+- **Keep your Emergency Kit.** You need it on a new phone, or if this phone is reset or its key store loses the key. *Settings → Emergency Kit → Save kit…* makes the file again.
+- On a phone whose key store does not work, the Secret Key stays under the master password as before.
+
+A copy of the app's files made before this update can still be attacked the old way. If you think someone has one, change the master password and the passwords kept in the vault. No change to the vault format, the sync protocol or the other apps.
+
+**Works with** SecretSpace server 5.0 and 5.1, and every 5.x app.
+
 ## [5.1.6](https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v5.1.6) - 2026-12-18
 
 **SecretSpace for Android 5.1.6:** the 2FA secret is hidden in the edit screen.

@@ -155,6 +155,7 @@ class NewAccount private constructor(
             return account
         } catch (e: Throwable) {
             folder.deleteRecursively()
+            store.secrets.forget(username)
             throw e
         }
     }

@@ -44,10 +44,11 @@ change, so check each project's own website before you choose.
 ## In more detail
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 5.1.6: everything the PC app
+a password manager with its own sync server. **Version 5.1.7: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 5.1.6: [the 2FA secret is hidden in the edit screen](#new-in-516-the-2fa-secret-is-hidden-in-the-edit-screen);
+apps. New in 5.1.7: [the Secret Key is locked to the phone too](#new-in-517-the-secret-key-is-locked-to-the-phone);
+in 5.1.6: [the 2FA secret is hidden in the edit screen](#new-in-516-the-2fa-secret-is-hidden-in-the-edit-screen);
 in 5.1.5: [the Address field also takes ssh://, sftp:// and rdp://](#new-in-515-the-address-field-takes-ssh-sftp-and-rdp);
 in 5.1.4: [a faster sync](#new-in-514-a-faster-sync);
 in 5.1.3: [fingerprint unlock right after the app starts](#new-in-513-fingerprint-unlock-right-after-the-app-starts);
@@ -99,6 +100,38 @@ on your own network. The iPhone app is a separate project.
 | 25. A faster sync: one login per sync, member lists once, vaults in step not downloaded, one connection | done (5.1.4) |
 | 26. The Address field also takes ssh://, sftp:// and rdp:// (copy only); an IP address autofills only itself | done (5.1.5) |
 | 27. The 2FA secret is hidden in the edit screen; Show asks for the master password when one is saved | done (5.1.6) |
+| 28. The stored Secret Key opens only with the master password and a key in the phone's Android Keystore | done (5.1.7) |
+
+## New in 5.1.7: the Secret Key is locked to the phone
+
+The phone keeps your account's Secret Key, so that the master password
+alone opens the account. Until 5.1.6 it was sealed under the master password
+only (Argon2id, then AES-GCM): someone who copied the app's files could try
+passwords on the copy. Now it takes **both** the master password and a
+**device key** that cannot be copied out of the phone:
+
+- **the device key** is 32 random bytes per account, kept in the app's
+  `noBackupFilesDir` and wrapped by an AES-GCM key in the Android Keystore,
+  which never gives that key out. It asks for no fingerprint or PIN, so
+  changing those does not touch it. It is not the fingerprint unlock's key.
+- **the record** in `account.json` has the scheme `device`: the fields of
+  the old one plus a short id of the device key. Its AES key is
+  HKDF-SHA256(Argon2id(master password) + device key).
+- **an account already on the phone** is changed at its next unlock: the
+  new record is made, opened once to check it, then written in one step. If
+  anything fails the old one stays and the unlock goes on. The app says once
+  that it was done.
+- **if the device key is gone** (a new or reset phone), the app asks for the
+  Secret Key from the **Emergency Kit** once, as a new phone does. If the
+  key store only fails to answer, it says so, and you can try again.
+- **a phone whose key store does not work** keeps the old way, and tries
+  again at each unlock.
+- **removing the account** from the phone deletes its device key.
+
+An account folder copied from the phone to a PC still opens there, with the
+Emergency Kit: the PC does not know the scheme and asks for the Secret Key.
+This does not protect against someone who controls the running phone (root),
+nor a copy of the files made before the update.
 
 ## New in 5.1.6: the 2FA secret is hidden in the edit screen
 
@@ -604,8 +637,9 @@ another account shares, and at the end the PC finds nothing left to merge.
 
 A phone signs in to an account that already exists on a server, with the
 username, master password and the Secret Key from the Emergency Kit. The
-Secret Key is then kept on the phone, so afterwards the master password alone
-opens the account. The account is stored in the same folder layout as on the
+Secret Key is then kept on the phone, locked to the master password and to this
+phone ([how](#new-in-517-the-secret-key-is-locked-to-the-phone)), so afterwards
+the master password alone opens the account. The account is stored in the same folder layout as on the
 PC. A vault key from the server is taken only when it is signed by the
 account itself or by someone it has reason to trust, exactly as on the PC. An
 account still in the format of SecretSpace 3 is not converted on the phone:

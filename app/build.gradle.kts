@@ -15,8 +15,8 @@ android {
         applicationId = "io.github.usermanegermane.secretspace"
         minSdk = 26                 // java.nio.file and java.time, which :core uses
         targetSdk = 37
-        versionCode = 27
-        versionName = "5.1.6"       // = secretspace.core.AppVersion.VERSION (a test checks)
+        versionCode = 28
+        versionName = "5.1.7"       // = secretspace.core.AppVersion.VERSION (a test checks)
     }
 
     buildFeatures { compose = true; buildConfig = true }
