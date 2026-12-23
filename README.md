@@ -1,5 +1,48 @@
 # SecretSpace for Android
 
+[![Latest release](https://img.shields.io/github/v/release/usermaneGermane/SecretSpace-Android?label=release)](https://github.com/usermaneGermane/SecretSpace-Android/releases/latest)
+[![Licence](https://img.shields.io/github/license/usermaneGermane/SecretSpace-Android?label=licence)](LICENSE)
+[![tests](https://img.shields.io/github/actions/workflow/status/usermaneGermane/SecretSpace-Android/tests.yml?branch=main&label=tests)](https://github.com/usermaneGermane/SecretSpace-Android/actions/workflows/tests.yml)
+![Platform: Android 8.0+](https://img.shields.io/badge/platform-Android%208.0%2B-blue)
+
+**SecretSpace is an open-source password manager, and this is its app for
+Android.** Your vaults are encrypted on the phone and it works without any
+online account; if you want your devices in step, or a vault shared with
+other people, it syncs through a SecretSpace server you run yourself. Vault
+keys are protected with post-quantum encryption, and the same account opens
+on Android, Windows, Linux and iPhone.
+
+**Install:** not in Google Play yet. Download `SecretSpace-Android-<version>.apk`
+from the [latest release](https://github.com/usermaneGermane/SecretSpace-Android/releases/latest) and open it on
+the phone (Android 8.0 or newer). More in [Installing](#installing).
+
+| SecretSpace app | Repository | How you get it |
+|---|---|---|
+| Windows | [SecretSpace-Client-Windows](https://github.com/usermaneGermane/SecretSpace-Client-Windows) | installer from Releases |
+| Linux | [SecretSpace-Client-Linux](https://github.com/usermaneGermane/SecretSpace-Client-Linux) | apt, or a .deb from Releases |
+| **Android** | **SecretSpace-Android** (this one) | APK from Releases |
+| iPhone | [SecretSpace-iOS](https://github.com/usermaneGermane/SecretSpace-iOS) | work in progress: build it yourself |
+| Browser extension (Chrome, Edge, Brave, Firefox) | [SecretSpace-Browser](https://github.com/usermaneGermane/SecretSpace-Browser) | fills from the Windows or Linux app |
+| Sync server for Windows | [SecretSpace-Server-Windows](https://github.com/usermaneGermane/SecretSpace-Server-Windows) | installer from Releases (optional) |
+| Sync server for Linux | [SecretSpace-Server-Linux](https://github.com/usermaneGermane/SecretSpace-Server-Linux) | apt, or a .deb from Releases (optional) |
+
+## SecretSpace and other password managers
+
+A rough guide to a few facts side by side (December 2026). They
+change, so check each project's own website before you choose.
+
+| | SecretSpace | Bitwarden | KeePassXC | 1Password |
+|---|---|---|---|---|
+| Open source | yes (GPL-3.0) | yes (GPL-3.0 and AGPL-3.0; some parts under its own licence) | yes (GPL) | no |
+| Sync between devices | optional, through a server you run yourself | Bitwarden's cloud, or a server you host yourself | no server: you sync the database file yourself | 1Password's cloud |
+| Online account needed | no: the account lives on your device | yes | no | yes |
+| Platforms | Windows, Linux, Android, iPhone (in progress), browser extension | Windows, macOS, Linux, Android, iOS, browser extensions, web | Windows, macOS, Linux, browser extension; phones through other KeePass apps | Windows, macOS, Linux, Android, iOS, browser extensions, web |
+| Price | free | free plan and paid plans | free | paid subscription |
+
+**Help and contributing:** [questions and ideas (Discussions)](https://github.com/usermaneGermane/SecretSpace-Android/discussions) · [reporting a security problem](SECURITY.md) · [contributing](CONTRIBUTING.md) · [what changed in each version](CHANGELOG.md).
+
+## In more detail
+
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
 a password manager with its own sync server. **Version 5.1.6: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
