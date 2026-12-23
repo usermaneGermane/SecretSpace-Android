@@ -12,7 +12,8 @@ of what the phone wrote.
 3. Writes core/build/lab/lab.json (address, certificate, alice's details,
    what each vault holds) and runs the command after "--" with
    SECRETSPACE_LAB pointing at it.
-4. Opens the phone's account folder with the PC's code: the same vaults,
+4. Opens the phone's account folder with the PC's code (after opening the
+   names the phone seals in account.json, open_names): the same vaults,
    nothing left to merge, and the vault the phone made reaches alice's PC.
 """
 
@@ -46,6 +47,7 @@ sys.path.insert(0, os.path.join(PC, "tests", "sync_server"))
 
 import account_crypto                                              # noqa: E402
 import account_sync                                                # noqa: E402
+import secret_store                                                # noqa: E402
 import accounts                                                    # noqa: E402
 import changelog                                                   # noqa: E402
 import recovery                                                    # noqa: E402
@@ -482,6 +484,7 @@ def pc_action(name, body):
         return {"csv": csv_text, "csv_rows": rows, "json": json_text, "json_rows": count}
     if name == "check_folder":
         os.environ["SECRETSPACE_DATA_DIR"] = os.path.join(body["home"], "data")
+        open_names(body["home"], body["username"], body["password"])
         on_phone = accounts.unlock(body["username"], body["password"])
         checks = {}
         for vault_id in on_phone.vault_ids():
@@ -642,12 +645,47 @@ def main():
     return check_phone(lab, alice)
 
 
+def open_names(folder, username, password):
+    """
+    The phone's account.json (format 3, from 5.1.8 on) back in the clear
+    (format 2), which is what the PC's code reads: the sealed names opened
+    here on their own, with nothing of the phone's code. Returns the file's
+    text as the phone left it.
+    """
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    path = os.path.join(folder, "accounts", username, "account.json")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    with open(os.path.join(folder, "accounts", username, "keyset.ssk"), encoding="utf-8") as f:
+        sealed_keyset = f.read().strip()
+    info = json.loads(text)
+    assert info["format"] == 3 and set(info) == {"format", "username", "secret_key", "personal_vault", "server",
+                                                 "names"}, sorted(info)
+    secret = secret_store.unprotect(info["secret_key"], username, password)
+    keyset, _ = account_crypto.unlock_account(username, password, secret, sealed_keyset)
+    label = b"SecretSpace account names 1"
+    key = HKDF(hashes.SHA256(), 32, None, label).derive(base64.b64decode(keyset["personal_vault_key"]))
+    names = info.pop("names")
+    assert names["v"] == 1
+    info.update(json.loads(AESGCM(key).decrypt(base64.b64decode(names["nonce"]), base64.b64decode(names["sealed"]),
+                                               label + b"\0" + username.encode("utf-8"))))
+    info["format"] = 2
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(info, f)
+    return text
+
+
 def check_phone(lab, alice):
     """The phone's folder, opened by the PC's code."""
     checks = {}
     with open(lab["phone_made"], encoding="utf-8") as f:
         phone_made = json.load(f)
 
+    left = open_names(lab["phone_home"], "alice", PW)
+    checks["no vault or contact is named in the phone's account.json"] = not any(
+        json.dumps(name) in left for name in ["bob", phone_made["name"], *lab["vaults"]])
     os.environ["SECRETSPACE_DATA_DIR"] = os.path.join(lab["phone_home"], "data")
     on_phone = accounts.unlock("alice", PW)          # the Secret Key as the phone stored it
     names = {on_phone.vault_file(v).name: v for v in on_phone.vault_ids()}

@@ -108,6 +108,11 @@ class FillActivity : FragmentActivity() {
                             }
                         }
                         Gap(Sp.l)
+                        if (state.namesNotice) {
+                            Text("The list of your other vaults on this phone is damaged. Open SecretSpace to see to it.",
+                                style = Type.small, color = Look.c.danger)
+                            Gap(Sp.s)
+                        }
                         if (state.open == null) Unlock() else Pick(domain, app) { entry -> fill(entry, userId, passId) }
                         state.message?.let { Gap(Sp.s); Text(it, style = Type.small, color = Look.c.danger) }
                     }
