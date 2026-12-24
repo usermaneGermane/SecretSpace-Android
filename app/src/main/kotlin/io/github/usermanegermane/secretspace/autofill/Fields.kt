@@ -1,9 +1,11 @@
 package io.github.usermanegermane.secretspace.autofill
 
 import android.app.assist.AssistStructure
+import android.os.Build
 import android.text.InputType
 import android.view.View
 import android.view.autofill.AutofillId
+import secretspace.core.Matching
 import java.util.Locale
 
 /**
@@ -11,8 +13,13 @@ import java.util.Locale
  * an autofill service about it: the app's own hints first, then the kind
  * of text a field takes, then the words its id and hint use. Also the web
  * site the page is from (browsers say), or else the app's package.
+ *
+ * ``webScheme`` is the page's http or https ([Matching.pageScheme]), null
+ * when it is not known: Android 8 has no way to say it, and a browser may
+ * leave it out.
  */
-class Fields(val username: AutofillId?, val password: AutofillId?, val webDomain: String?, val packageName: String) {
+class Fields(val username: AutofillId?, val password: AutofillId?, val webDomain: String?, val webScheme: String?,
+             val packageName: String) {
     val ids: List<AutofillId> get() = listOfNotNull(username, password)
     val isLogin: Boolean get() = password != null || username != null
 
@@ -23,9 +30,9 @@ class Fields(val username: AutofillId?, val password: AutofillId?, val webDomain
 
         fun of(structure: AssistStructure): Fields {
             val nodes = mutableListOf<AssistStructure.ViewNode>()
-            var domain: String? = null
+            var page: AssistStructure.ViewNode? = null
             fun walk(node: AssistStructure.ViewNode) {
-                if (domain == null && !node.webDomain.isNullOrEmpty()) domain = node.webDomain
+                if (page == null && !node.webDomain.isNullOrEmpty()) page = node
                 nodes += node
                 for (i in 0 until node.childCount) walk(node.getChildAt(i))
             }
@@ -36,9 +43,14 @@ class Fields(val username: AutofillId?, val password: AutofillId?, val webDomain
             val username = editable.firstOrNull { it !== password && hinted(it, View.AUTOFILL_HINT_USERNAME, View.AUTOFILL_HINT_EMAIL_ADDRESS) }
                 ?: beforePassword.lastOrNull { it !== password && !isPassword(it) && words(it, USER_WORDS) }
                 ?: if (password != null) beforePassword.lastOrNull { !isPassword(it) && !words(it, NOT_LOGIN) } else null
-            return Fields(username?.autofillId, password?.autofillId, domain?.lowercase(Locale.ROOT),
-                structure.activityComponent?.packageName ?: "")
+            // A field that names no page of its own is on the form's.
+            val web = listOfNotNull(page, username, password).filter { !it.webDomain.isNullOrEmpty() }
+            return Fields(username?.autofillId, password?.autofillId, page?.webDomain?.lowercase(Locale.ROOT),
+                Matching.pageScheme(web.map { schemeOf(it) }), structure.activityComponent?.packageName ?: "")
         }
+
+        private fun schemeOf(node: AssistStructure.ViewNode): String? =
+            if (Build.VERSION.SDK_INT >= 28) node.webScheme else null
 
         private fun hinted(node: AssistStructure.ViewNode, vararg hints: String) =
             node.autofillHints?.any { h -> hints.any { it.equals(h, ignoreCase = true) } } == true

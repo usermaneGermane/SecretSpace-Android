@@ -2,6 +2,20 @@
 
 Every released version of SecretSpace-Android, newest first. Built from the [GitHub releases](https://github.com/usermaneGermane/SecretSpace-Android/releases). Download, install and checksum notes are left out: they are on each release page. Pre-releases (test versions) are marked.
 
+## [5.1.9](https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v5.1.9) - 2026-12-24
+
+**SecretSpace for Android 5.1.9:** autofill no longer offers a login saved for https on an unencrypted page.
+
+- **Autofill, the new rule:** on an unencrypted page (`http://`) the app offered logins saved for the `https://` address of the same site. It no longer does. This is the rule the PC apps already have.
+- **What counts as https:** an Address that starts with `https://`, or with no scheme at all (`bank.example`). A login saved with `http://` is offered on both kinds of page.
+- **What changes for you:** a router, NAS or other device with only an `http://` page is no longer offered a login saved with `https://` or without a scheme. **To fix it,** open the entry, press Edit and set **Address** to the `http://` address, for example `http://router.example`. Local names and IP addresses follow the same rule.
+- **The autofill window says so** when a page is not encrypted. Its search still finds every login, so you can fill one yourself.
+- **When it is not known:** Android 8.0 and 8.1 never tell an autofill app if the page is encrypted, and on newer versions a browser can leave it out. The app then goes by the site's name as before and tells you to look at the address bar. It never claims the page is encrypted.
+
+No change to the vault format, the account on the server or the sync protocol.
+
+**Works with** SecretSpace server 5.0 and 5.1, and every 5.x app.
+
 ## [5.1.8](https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v5.1.8) - 2026-12-24
 
 **SecretSpace for Android 5.1.8:** the names of your vaults and contacts are sealed on the phone, and autofill is stricter about which site a login belongs to.

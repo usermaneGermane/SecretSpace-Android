@@ -78,7 +78,15 @@ class FillActivity : FragmentActivity() {
         const val EXTRA_USERNAME = "username_id"
         const val EXTRA_PASSWORD = "password_id"
         const val EXTRA_DOMAIN = "web_domain"
+        const val EXTRA_SCHEME = "web_scheme"
         const val EXTRA_PACKAGE = "package"
+
+        /** What the user should know about the page before a password goes there; null: nothing (https, or an app). */
+        fun pageNote(domain: String?, scheme: String?): String? = when {
+            domain.isNullOrEmpty() || scheme == "https" -> null
+            scheme == null -> "Android does not say if this page is encrypted. In a browser, look at the address bar before you fill."
+            else -> "This page is not encrypted ($scheme). Logins saved for https are not offered here."
+        }
     }
 
     private val state: AppState get() = (application as SecretSpaceApp).state
@@ -93,6 +101,7 @@ class FillActivity : FragmentActivity() {
         val userId = id(EXTRA_USERNAME)
         val passId = id(EXTRA_PASSWORD)
         val domain = intent.getStringExtra(EXTRA_DOMAIN)
+        val scheme = intent.getStringExtra(EXTRA_SCHEME)
         val app = intent.getStringExtra(EXTRA_PACKAGE).orEmpty()
         setResult(Activity.RESULT_CANCELED)
         setContent {
@@ -113,7 +122,11 @@ class FillActivity : FragmentActivity() {
                                 style = Type.small, color = Look.c.danger)
                             Gap(Sp.s)
                         }
-                        if (state.open == null) Unlock() else Pick(domain, app) { entry -> fill(entry, userId, passId) }
+                        pageNote(domain, scheme)?.let {
+                            Text(it, style = Type.small, color = if (scheme == null) Look.c.muted else Look.c.warn)
+                            Gap(Sp.s)
+                        }
+                        if (state.open == null) Unlock() else Pick(domain, scheme, app) { entry -> fill(entry, userId, passId) }
                         state.message?.let { Gap(Sp.s); Text(it, style = Type.small, color = Look.c.danger) }
                     }
                 }
@@ -186,12 +199,12 @@ class FillActivity : FragmentActivity() {
     }
 
     @Composable
-    private fun Pick(domain: String?, app: String, pick: (Obj) -> Unit) {
+    private fun Pick(domain: String?, scheme: String?, app: String, pick: (Obj) -> Unit) {
         val open = state.open ?: return
         @Suppress("UNUSED_VARIABLE") val redraw = state.version
         var query by remember { mutableStateOf("") }
         val all = open.vaults().flatMap { v -> open.entries(v.id).map { v.name to it } }
-        val suggested = all.filter { Matching.matches(it.second, domain, app) }
+        val suggested = all.filter { Matching.matches(it.second, domain, scheme, app) }
         val shown = if (query.isBlank()) suggested else all.filter { (_, e) ->
             listOf("site", "username", "url").any { Py.text(e, it).contains(query.trim(), ignoreCase = true) }
         }

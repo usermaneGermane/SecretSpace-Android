@@ -16,6 +16,10 @@ import java.util.Locale
  * address is ssh://, sftp://, rdp:// or any other scheme but http(s) is
  * never offered, on any site or app, not even one on the same host or IP
  * address.
+ *
+ * The page's scheme counts as on the PC ([schemeAllows]): on an http:// page
+ * only an entry whose own address is http:// is offered. Android does not
+ * always say the scheme; [pageScheme] then says null, never "https".
  */
 object Matching {
     private val COMMON = setOf("com", "org", "net", "android", "app", "apps", "mobile", "client", "www", "io", "co",
@@ -91,12 +95,46 @@ object Matching {
             here.endsWith(".$site") && PublicSuffixes.labelsOf(here) < PublicSuffixes.count(site)
     }
 
+    /**
+     * The scheme an entry's web address asks for: https unless it says
+     * http:// (a bare bank.example is https).
+     */
+    fun schemeOf(url: String?): String =
+        if (url?.trim().orEmpty().startsWith("http://", ignoreCase = true)) "http" else "https"
+
+    /**
+     * May an entry saved for ``address`` be filled on a page of this scheme?
+     * On https any web entry; on http only one saved for http:// (also for
+     * localhost, a router or an IP address: the PC makes no exception); on
+     * any other scheme none. ``scheme`` null: Android did not say. The host
+     * alone then decides, as nothing would be offered on Android 8 otherwise,
+     * and the screen says that it is not known.
+     */
+    fun schemeAllows(address: String?, scheme: String?): Boolean = when (scheme?.lowercase(Locale.ROOT)) {
+        null, "https" -> true
+        "http" -> schemeOf(address) == "http"
+        else -> false
+    }
+
+    /**
+     * One scheme for a login form, from what Android says about the page and
+     * about each login field (a field can be in a frame of its own): http or
+     * any other scheme if one of them says so, null if one is not known, and
+     * https only when all of them are.
+     */
+    fun pageScheme(schemes: List<String?>): String? {
+        val all = schemes.map { it?.lowercase(Locale.ROOT)?.ifEmpty { null } }
+        return all.firstOrNull { it != null && it != "https" } ?: if (null in all) null else all.firstOrNull()
+    }
+
     private fun appWords(packageName: String) =
         packageName.lowercase(Locale.ROOT).split('.', '_', '-').filter { it.length >= 3 && it !in COMMON }
 
-    fun matches(entry: Obj, webDomain: String?, packageName: String): Boolean {
-        if (!isWebAddress(Py.text(entry, "url"))) return false
-        if (!webDomain.isNullOrEmpty()) return sameSite(Py.text(entry, "url"), webDomain)
+    /** ``webDomain`` and ``webScheme``: the page the form is on, if it is on one; else the app decides. */
+    fun matches(entry: Obj, webDomain: String?, webScheme: String?, packageName: String): Boolean {
+        val url = Py.text(entry, "url")
+        if (!isWebAddress(url)) return false
+        if (!webDomain.isNullOrEmpty()) return schemeAllows(url, webScheme) && sameSite(url, webDomain)
         val name = (Py.text(entry, "site") + " " + Py.text(entry, "url")).lowercase(Locale.ROOT)
         return appWords(packageName).any { name.contains(it) }
     }
