@@ -44,10 +44,11 @@ change, so check each project's own website before you choose.
 ## In more detail
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 5.1.8: everything the PC app
+a password manager with its own sync server. **Version 5.1.9: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 5.1.8: [the names of vaults and contacts are sealed, and autofill is stricter](#new-in-518-sealed-names-and-a-stricter-autofill);
+apps. New in 5.1.9: [nothing saved for https on an http page](#new-in-519-nothing-saved-for-https-on-an-http-page);
+in 5.1.8: [the names of vaults and contacts are sealed, and autofill is stricter](#new-in-518-sealed-names-and-a-stricter-autofill);
 in 5.1.7: [the Secret Key is locked to the phone too](#new-in-517-the-secret-key-is-locked-to-the-phone);
 in 5.1.6: [the 2FA secret is hidden in the edit screen](#new-in-516-the-2fa-secret-is-hidden-in-the-edit-screen);
 in 5.1.5: [the Address field also takes ssh://, sftp:// and rdp://](#new-in-515-the-address-field-takes-ssh-sftp-and-rdp);
@@ -103,6 +104,58 @@ on your own network. The iPhone app is a separate project.
 | 27. The 2FA secret is hidden in the edit screen; Show asks for the master password when one is saved | done (5.1.6) |
 | 28. The stored Secret Key opens only with the master password and a key in the phone's Android Keystore | done (5.1.7) |
 | 29. Vault and contact names in `account.json` are sealed; autofill by the saved host and its subdomains only, with the Public Suffix List | done (5.1.8) |
+| 30. Autofill on an `http://` page offers only entries saved for `http://`, as on the PC | done (5.1.9) |
+
+## New in 5.1.9: nothing saved for https on an http page
+
+**Autofill looks at the page's scheme**, with the rule of the PC apps
+(`site_match.py`). An entry saved for an `https://` address was also offered
+on an `http://` page of the same site, where anyone on the network can read
+what is filled in, or change the page to collect it. Now:
+
+| The entry's Address | on an `https://` page | on an `http://` page |
+|---|---|---|
+| `https://bank.example` | offered | not offered |
+| `bank.example` (no scheme: counts as https) | offered | not offered |
+| `http://router.example` | offered | offered |
+| `ssh://`, `sftp://`, `rdp://` | never | never |
+
+- **No exceptions:** `localhost`, a router, a NAS or an IP address on your own
+  network follow the same rule. For a device that has only an `http://` page,
+  save its Address with `http://` in front (a bare address gets `https://`
+  when you save it).
+- **The port still does not count**, and which host belongs to which entry is
+  as in [5.1.8](#new-in-518-sealed-names-and-a-stricter-autofill).
+- **The window says it:** on such a page it shows *This page is not encrypted
+  (http). Logins saved for https are not offered here.* The search in it still
+  finds every entry: what you look for and tap yourself is filled.
+
+**What the phone cannot know.** Android does not always say if a page is
+encrypted. SecretSpace then never takes it for https: the host alone decides,
+as before 5.1.9, and the window says *Android does not say if this page is
+encrypted. In a browser, look at the address bar before you fill.* Offering
+nothing instead would stop autofill on every page there. That is so:
+
+- **on Android 8.0 and 8.1, always:** an autofill service is told the host
+  only; the scheme came with Android 9.
+- **from Android 9 on, when the browser leaves it out.** Browsers hand Android
+  the page's origin (Chrome, Firefox and apps with a WebView do, by their
+  source code), and Android takes the scheme from it. A browser that gives
+  only a host name says no scheme.
+
+Browsers built on a recent Chromium do not ask an autofill service at all on
+an `http://` page, `http://localhost` excepted (seen with WebView 145). There
+"Fill from SecretSpace" does not come up; copy the login from the app.
+
+Also not known, on any version: whether the app that names a page is an honest
+browser (Android passes on what the app says), whether an https page's
+certificate was accepted after a warning, and, for a login form of an app,
+how the app sends the password on. A login field in a frame of its own counts
+too: if the page or one of its login fields is `http://`, the form is.
+
+`autofill-matching.json` holds these cases for both phone apps, and
+`pc-site-match-cases.json` is the PC's own list of cases, which both are held
+to as well.
 
 ## New in 5.1.8: sealed names, and a stricter autofill
 
@@ -529,7 +582,8 @@ screen uses a colour of its own.
 - **Autofill** (Settings → Security → Autofill): in other apps and browsers
   that use Android's autofill, a login form offers "Fill from SecretSpace".
   Nothing leaves the vault until you tap it, unlock and pick the entry: the
-  entries whose address is that site, or a site above it *(5.1.8)*, come first (an app is matched by
+  entries whose address is that site, or a site above it *(5.1.8)*, come first (on an `http://` page only those saved
+  for `http://` *(5.1.9)*; an app is matched by
   its name; an IP address only by itself; an `ssh://`, `sftp://` or
   `rdp://` entry never *(5.1.5)*), and a search finds any other. New logins are not saved from
   other apps; add them in SecretSpace.
@@ -719,7 +773,7 @@ of the version shown **or newer**, for Windows or Linux alike.
 | 4.3 | – | 2.1.0 | no Linux release |
 | 4.0 – 4.2 | 2.0 – 2.2 | 2.1.0 | the current account format |
 | 3.x | 1.x | 2.0.0 | the format before it; newer servers keep serving it |
-| 2.x | 0.x | any | one vault file per user; finished |
+| 2.x | 0.x | up to 5.1.8 | one vault file per user; finished. Server 5.1.9 and newer no longer syncs it |
 
 Before 5.0 the Android app had its own numbers too. It uses the same
 accounts as the Windows and Linux apps, side by side with them:

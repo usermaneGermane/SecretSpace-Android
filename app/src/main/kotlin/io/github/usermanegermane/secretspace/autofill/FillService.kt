@@ -29,6 +29,7 @@ class FillService : AutofillService() {
             .putExtra(FillActivity.EXTRA_USERNAME, fields.username)
             .putExtra(FillActivity.EXTRA_PASSWORD, fields.password)
             .putExtra(FillActivity.EXTRA_DOMAIN, fields.webDomain)
+            .putExtra(FillActivity.EXTRA_SCHEME, fields.webScheme)
             .putExtra(FillActivity.EXTRA_PACKAGE, fields.packageName)
         // Mutable: Android adds the form's structure to it when the user taps the line.
         val sender = PendingIntent.getActivity(this, request.id, intent,
