@@ -151,7 +151,7 @@ class NewAccount private constructor(
             Disk.writeText(File(folder, AccountStore.RECOVERY_FILE), sealedRecovery)
             val account = Account(store, username, info, keyset, secret, loginKey)
             account.saveVault(Entries.emptyVault())
-            store.writeInfo(username, info)
+            store.writeInfo(username, info, SealedInfo.key(keyset))
             return account
         } catch (e: Throwable) {
             folder.deleteRecursively()

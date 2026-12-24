@@ -80,8 +80,15 @@ object Weblink {
     /** The address as the field would store it, or "" when the field would refuse it (for imports). */
     fun storable(address: String?): String = clean(address).let { (value, problem) -> if (problem.isEmpty()) value else "" }
 
+    /** urlsplit(url).hostname as it is typed, or null when there is none or the address cannot be read. */
+    internal fun hostname(url: String): String? = try {
+        hostAndPort(url.substringAfter(":", ""))
+    } catch (e: IllegalArgumentException) {
+        null
+    }
+
     /**
-     * urlsplit(...).hostname of what follows the scheme's colon, reading
+     * urlsplit(...).hostname (the case kept) of what follows the scheme's colon, reading
      * .port as well: IllegalArgumentException where Python raises
      * ValueError (a bad port, or brackets that are not an IPv6 address).
      * null when there is no "//" (no host).
@@ -110,7 +117,7 @@ object Weblink {
                 throw IllegalArgumentException("Port out of range 0-65535")
             }
         }
-        return name.lowercase().ifEmpty { null }
+        return name.ifEmpty { null }
     }
 }
 
@@ -144,6 +151,19 @@ object Ip {
             }
         }
         return if (halves.size == 2) count < 8 else count == 8
+    }
+
+    /** An IP address in its one spelling, to compare two of them (IPv6: all eight groups); null for anything else. */
+    fun canonical(text: String): String? {
+        if (isV4(text)) return text
+        if (!isV6(text)) return null
+        fun groups(part: String): List<Int> = if (part.isEmpty()) emptyList() else part.split(':').flatMap { g ->
+            if ('.' !in g) listOf(g.toInt(16))
+            else g.split('.').map { it.toInt() }.let { (a, b, c, d) -> listOf(a * 256 + b, c * 256 + d) }
+        }
+        val head = groups(text.substringBefore("::"))
+        val tail = if ("::" in text) groups(text.substringAfter("::")) else emptyList()
+        return (head + List(8 - head.size - tail.size) { 0 } + tail).joinToString(":") { it.toString(16) }
     }
 
     /** ipaddress.ip_address(host.strip("[]")) succeeds. */

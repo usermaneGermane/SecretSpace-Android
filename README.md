@@ -44,10 +44,11 @@ change, so check each project's own website before you choose.
 ## In more detail
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 5.1.7: everything the PC app
+a password manager with its own sync server. **Version 5.1.8: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 5.1.7: [the Secret Key is locked to the phone too](#new-in-517-the-secret-key-is-locked-to-the-phone);
+apps. New in 5.1.8: [the names of vaults and contacts are sealed, and autofill is stricter](#new-in-518-sealed-names-and-a-stricter-autofill);
+in 5.1.7: [the Secret Key is locked to the phone too](#new-in-517-the-secret-key-is-locked-to-the-phone);
 in 5.1.6: [the 2FA secret is hidden in the edit screen](#new-in-516-the-2fa-secret-is-hidden-in-the-edit-screen);
 in 5.1.5: [the Address field also takes ssh://, sftp:// and rdp://](#new-in-515-the-address-field-takes-ssh-sftp-and-rdp);
 in 5.1.4: [a faster sync](#new-in-514-a-faster-sync);
@@ -101,6 +102,60 @@ on your own network. The iPhone app is a separate project.
 | 26. The Address field also takes ssh://, sftp:// and rdp:// (copy only); an IP address autofills only itself | done (5.1.5) |
 | 27. The 2FA secret is hidden in the edit screen; Show asks for the master password when one is saved | done (5.1.6) |
 | 28. The stored Secret Key opens only with the master password and a key in the phone's Android Keystore | done (5.1.7) |
+| 29. Vault and contact names in `account.json` are sealed; autofill by the saved host and its subdomains only, with the Public Suffix List | done (5.1.8) |
+
+## New in 5.1.8: sealed names, and a stricter autofill
+
+**Names in `account.json` are sealed.** The file held the names of your
+vaults, and the usernames and key fingerprints of the people you share with,
+in clear text. Now it is format 3: all of that is one AES-256-GCM blob
+(`sealed`: version, nonce, ciphertext, the same as in the PC apps from 5.3.7
+on) that opens only with a key made from the account's personal vault key (HKDF-SHA256, a label of its own), bound to
+the username. What stays in the clear is what the app needs before an unlock:
+
+| In the clear | Why |
+|---|---|
+| `format` | which kind of file it is |
+| `username` | whose account it is |
+| `secret_key` | the sealed Secret Key record: it opens the account |
+| `personal_vault` | the id (no name) of the vault the account key is for; a sign-in checks that it is the same account |
+| `server` | the server's address and certificate file: a recovery with the 12 words asks the server before anything is open |
+| `sealed_damaged` | only after *Start again* (below): the sealed part that did not open, kept unread |
+
+Everything else, also a field a later version adds, is sealed. How many
+vaults there are can still be counted from the files in `vaults/`, whose
+names are random ids.
+
+- **An account already on the phone** is changed at its next unlock: the
+  sealed file is opened again to check it, then replaces the old one in one
+  step. If anything fails the old file stays and the unlock goes on. It works
+  together with the Secret Key change of 5.1.7, in either order.
+- **Damage is reported.** If the blob does not open, or is gone, the app
+  opens the Personal vault, says *Vault list damaged* and syncs, shares and
+  changes nothing: known contacts are never quietly forgotten. **Start again**
+  makes a new list: vaults on the server come back, a vault on this phone
+  only is lost, and contacts must be compared again. The part that did not
+  open stays in the file, unread, in case it can still be read one day.
+- **5.1.7 and older** say *made by a newer SecretSpace; update this one* and
+  change nothing. So does a PC app up to 5.3.6 with an account folder copied
+  from the phone; from 5.3.7 on it opens it.
+- It does not protect against someone who can write the app's files and puts
+  back an older copy of the whole file, and copies made before
+  the update still hold the names in the clear.
+
+**Autofill knows which site is which.** An entry is offered when the page's host is
+the host of its Address, or a subdomain of it, and never the other way round:
+an entry for `login.example.com` is no longer offered on `example.com`. To
+have it there, set its Address to `https://example.com`. A `www.` in front of
+the saved host does not count. If the saved host is a *public suffix*, a name
+under which anyone can have a site (`github.io`, `co.uk`, `herokuapp.com`),
+only that exact host matches; so do IP addresses and single names like
+`localhost`. A public suffix between the two counts as well: an entry for
+`amazonaws.com` is not offered on `bucket.s3.amazonaws.com`. The suffixes are a snapshot of the
+[Public Suffix List](https://publicsuffix.org/) inside the app
+(`core/src/main/resources/secretspace/core/public_suffix_list.txt`); nothing is
+fetched. `tools/make_public_suffix_list.py` makes it again from a newer list,
+and the cases both phone apps are held to are in `autofill-matching.json`.
 
 ## New in 5.1.7: the Secret Key is locked to the phone
 
@@ -130,6 +185,7 @@ passwords on the copy. Now it takes **both** the master password and a
 
 An account folder copied from the phone to a PC still opens there, with the
 Emergency Kit: the PC does not know the scheme and asks for the Secret Key.
+(From 5.1.8 on the PC app must be 5.3.7 or newer, see above.)
 This does not protect against someone who controls the running phone (root),
 nor a copy of the files made before the update.
 
@@ -473,7 +529,7 @@ screen uses a colour of its own.
 - **Autofill** (Settings → Security → Autofill): in other apps and browsers
   that use Android's autofill, a login form offers "Fill from SecretSpace".
   Nothing leaves the vault until you tap it, unlock and pick the entry: the
-  entries whose address is that site come first (an app is matched by
+  entries whose address is that site, or a site above it *(5.1.8)*, come first (an app is matched by
   its name; an IP address only by itself; an `ssh://`, `sftp://` or
   `rdp://` entry never *(5.1.5)*), and a search finds any other. New logins are not saved from
   other apps; add them in SecretSpace.
@@ -739,4 +795,7 @@ project's key, which is not in this repository (`SECRETSPACE_SIGNING`).
 
 ## Licence
 
-GPL-3.0, as the rest of SecretSpace.
+GPL-3.0, as the rest of SecretSpace. The app contains the
+[Public Suffix List](https://publicsuffix.org/) (Mozilla Public License 2.0;
+the notice is in the file, `core/src/main/resources/secretspace/core/public_suffix_list.txt`)
+and the Manrope typeface (SIL Open Font License, `assets/Manrope-OFL.txt`).

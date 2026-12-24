@@ -34,7 +34,7 @@ class KeyTrustTest {
         val store = AccountStore(Files.createTempDirectory("phone").toFile(), PasswordSecretStore(1, 64, 1))
         val info = JsonObject(mapOf("format" to JsonPrimitive(2), "personal_vault" to JsonPrimitive("00".repeat(16))))
         store.accountDir("alex").mkdirs()
-        store.writeInfo("alex", info)
+        store.writeInfo("alex", info, SealedInfo.key(owner))
         return Account(store, "alex", info, owner, ByteArray(16), null)
     }
 

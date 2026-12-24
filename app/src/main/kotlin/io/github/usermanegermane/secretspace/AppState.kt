@@ -82,6 +82,9 @@ class AppState(private val context: Context) {
         private set
     /** The open account's one notice that its Secret Key is now locked to this phone too (5.1.7) is still to be read. */
     val phoneLockNotice: Boolean get() = open?.let { it.account.username in Prefs.phoneLockNotices } == true
+    /** The open account's vaults and contacts on this phone are damaged (Account.namesDamaged): the dialog about it is up. */
+    var namesNotice by mutableStateOf(false)
+        private set
     var creating by mutableStateOf<Creating?>(null)
         private set
     /** A recovery on its way: the keyset opened with the words, then the new keys made (not written yet). */
@@ -266,6 +269,26 @@ class AppState(private val context: Context) {
         open?.let { Prefs.phoneLockNoticeRead(context, it.account.username) }
     }
 
+    /** "Not now": the account stays as it is, the Personal vault open; Sync and the next unlock say it again. */
+    fun namesNoticeLater() {
+        namesNotice = false
+    }
+
+    /** "Start again": the damaged list goes; the server's vaults come back, and every contact is new. */
+    fun forgetNames() {
+        val account = open ?: return
+        namesNotice = false
+        run("Starting again…") {
+            withContext(Dispatchers.IO) { account.account.forgetNames() }
+            if (account.account.server == null) say("Done. This phone knows your Personal vault only.")
+            else try {
+                say("Done. Compare your contacts' fingerprints again.\n" + syncNow(account))
+            } catch (e: Exception) {
+                say("Done. Sync did not run yet: ${e.message}")
+            }
+        }
+    }
+
     fun startNewPhrase() {
         val account = open?.account ?: return
         newPhrase = Recovery.NewPhrase(account)
@@ -358,8 +381,10 @@ class AppState(private val context: Context) {
         if (account.account.secretKeyUpgraded) Prefs.phoneLockNoticeDue(context, account.account.username)
         val unreadable = withContext(Dispatchers.IO) {
             val bad = account.load()
-            account.autoPurge()
-            account.finishMoves()
+            if (!account.account.namesDamaged) {          // else only Personal is known: nothing is tidied up
+                account.autoPurge()
+                account.finishMoves()
+            }
             bad
         }
         open = account
@@ -368,6 +393,8 @@ class AppState(private val context: Context) {
         if (unreadable.isNotEmpty()) say("Could not read: " + unreadable.joinToString(", "))
         val newer = account.vaults().filter { it.newerAppText.isNotEmpty() }
         if (newer.isNotEmpty()) say("Read only here: “${newer.first().name}” — update to ${newer.first().newerAppText}")
+        namesNotice = account.account.namesDamaged
+        if (account.account.namesDamaged) return           // the dialog says it; nothing syncs until it is settled
         if (AccountSync.syncOnUnlock(account.account)) {
             // As on the PC: by itself after the unlock; questions wait until Sync is pressed.
             busy = "Syncing…"
@@ -461,6 +488,7 @@ class AppState(private val context: Context) {
         question?.answer?.complete(null)
         question = null
         newPhrase = null
+        namesNotice = false
         val name = open?.account?.username
         open = null
         vaultId = null

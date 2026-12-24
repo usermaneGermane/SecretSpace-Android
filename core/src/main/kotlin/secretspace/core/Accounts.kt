@@ -38,8 +38,9 @@ class NeedsConversion(val username: String) : Exception(
  *     <home>/accounts/<username>/account.json, keyset.ssk, recovery.ssk,
  *                               vaults/<id>.ssv (+ .bak, + .base)
  *
- * A folder made here opens on the PC (given the PC is told this ``home``)
- * and one made there opens here, Secret Key storage permitting.
+ * One made on a PC opens here, Secret Key storage permitting. One written
+ * here is format 3 since 5.1.8: the names of vaults and contacts in its
+ * account.json are sealed ([SealedInfo]), as the PC does from 5.3.7 on.
  */
 class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStore()) {
     companion object {
@@ -49,6 +50,7 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
         const val RECOVERY_FILE = "recovery.ssk"
         const val VAULTS_DIR = "vaults"
         const val VAULT_SUFFIX = ".ssv"
+        /** In the clear, as the PC and SecretSpace up to 5.1.7 write it: read, and sealed at the next unlock. */
         const val ACCOUNT_FORMAT = 2
         const val OLD_ACCOUNT_FORMAT = 1
         const val MODE_PERSONAL = "personal"
@@ -103,33 +105,67 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
         } catch (e: Exception) {
             null
         } ?: throw IllegalStateException("The account file of “$username” is damaged.")
-        if (info.int("format") !in listOf(ACCOUNT_FORMAT, OLD_ACCOUNT_FORMAT)) {
+        if (info.int("format") !in listOf(SealedInfo.FORMAT, ACCOUNT_FORMAT, OLD_ACCOUNT_FORMAT) || SealedInfo.isNewer(info)) {
             throw IllegalStateException("The account “$username” was made by a newer SecretSpace; update this one.")
         }
         return info
     }
 
-    internal fun writeInfo(username: String, info: JsonObject) = synchronized(infoLock) {
-        Disk.writeText(path(username, ACCOUNT_FILE), Disk.prettyJson(info))
+    /** ``stored`` as it is: already sealed, or a file whose names are left as they were. */
+    private fun writeStored(username: String, stored: JsonObject) = synchronized(infoLock) {
+        writeFile(path(username, ACCOUNT_FILE), Disk.prettyJson(stored))
     }
+
+    /** How account.json reaches the disk (the tests let it fail). */
+    internal var writeFile: (File, String) -> Unit = Disk::writeText
+
+    /** All of ``info``, sealed under ``key`` ([SealedInfo]): how account.json is always written. */
+    internal fun writeInfo(username: String, info: JsonObject, key: ByteArray) =
+        writeStored(username, SealedInfo.seal(info, key, username))
 
     /**
      * An open account's settings, written with the Secret Key record that is
      * on disk NOW: an account opened before that record was renewed must not
      * put its old one back. Returns what was written.
      */
-    internal fun writeSettings(username: String, info: JsonObject): JsonObject = synchronized(infoLock) {
+    internal fun writeSettings(username: String, info: JsonObject, key: ByteArray): JsonObject = synchronized(infoLock) {
         val stored = try {
             readAnyInfo(username)["secret_key"]
         } catch (e: Exception) {
             null                                // not written yet, or unreadable: as the caller has it
         }
-        (if (stored == null) info else info.with("secret_key" to stored)).also { writeInfo(username, it) }
+        (if (stored == null) info else info.with("secret_key" to stored)).also { writeInfo(username, it, key) }
     }
 
-    /** Only the Secret Key record, in account.json as it is now. Returns the whole of it. */
-    private fun writeSecretRecord(username: String, record: JsonObject): JsonObject = synchronized(infoLock) {
-        readAnyInfo(username).with("secret_key" to record).also { writeInfo(username, it) }
+    /** Only the Secret Key record, in account.json as it is now (names sealed or not). Returns the whole file. */
+    internal fun writeSecretRecord(username: String, record: JsonObject): JsonObject = synchronized(infoLock) {
+        readAnyInfo(username).with("secret_key" to record).also { writeStored(username, it) }
+    }
+
+    /**
+     * After an unlock: a file from before 5.1.8 gets its names sealed. It is
+     * read again here, so whatever was written meanwhile (the Secret Key's
+     * new record, for one) is kept. The sealed file is opened to check it,
+     * then replaces the old one in one step; if anything fails the old one
+     * stays, the unlock goes on, and the next one tries again.
+     */
+    private fun sealOldInfo(username: String, key: ByteArray) {
+        try {
+            synchronized(infoLock) {
+                val now = readAnyInfo(username)
+                if (now.int("format") == ACCOUNT_FORMAT && !SealedInfo.isSealed(now)) writeInfo(username, now, key)
+            }
+        } catch (e: Exception) {
+            // as it was
+        }
+    }
+
+    /** An account whose keyset is open, with ``stored``'s names read; if they are damaged, it says so ([Account.namesDamaged]). */
+    private fun opened(username: String, stored: JsonObject, keyset: Map<String, String>, secret: ByteArray,
+                       loginKey: ByteArray, upgraded: Boolean = false): Account = try {
+        Account(this, username, SealedInfo.open(stored, SealedInfo.key(keyset), username), keyset, secret, loginKey, upgraded)
+    } catch (e: NamesDamaged) {
+        Account(this, username, SealedInfo.withoutSealed(stored), keyset, secret, loginKey, upgraded, namesDamaged = true)
     }
 
     /**
@@ -154,7 +190,8 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
      * Secret Key and none was given, CryptoError("Wrong master password or
      * Secret Key.") for a wrong one. A Secret Key typed in is stored once it
      * has opened the account. A stored one is renewed when this device can
-     * keep it better now ([Account.secretKeyUpgraded]); that never fails an unlock.
+     * keep it better now ([Account.secretKeyUpgraded]); that never fails an
+     * unlock, and neither does sealing the names in an older account.json.
      */
     fun unlock(username: String, password: String, secretKeyText: String? = null): Account {
         var info = readAnyInfo(username)
@@ -174,7 +211,9 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
             info = it
             upgraded = true
         }
-        return Account(this, username, info, opened.keyset, secret, opened.loginKey, upgraded)
+        val account = opened(username, info, opened.keyset, secret, opened.loginKey, upgraded)
+        if (!SealedInfo.isSealed(info)) sealOldInfo(username, SealedInfo.key(opened.keyset))
+        return account
     }
 
     /**
@@ -196,12 +235,15 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
      * Write what a server holds for an account onto this device (``me`` is
      * the server's /v2/me, its keyset already opened by the caller). An
      * account already here keeps its vault files; one with the same name and
-     * another personal vault is someone else's and is left alone.
+     * another personal vault is someone else's and is left alone. If its
+     * names are damaged they stay so ([Account.namesDamaged]): signing in
+     * again is not how the known contacts are forgotten.
      */
     fun adoptFromServer(username: String, me: JsonObject, keyset: Map<String, String>, secret: ByteArray,
                         loginKey: ByteArray, password: String, server: JsonObject): Account {
         val vaultId = me.text("personal_vault") ?: throw IllegalStateException("The server named no personal vault.")
         val folder = accountDir(username)
+        val key = SealedInfo.key(keyset)
         var info: JsonObject
         if (accountExists(username)) {
             info = readAnyInfo(username)
@@ -209,6 +251,16 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
                 "This device already has a different account called “$username”. Delete it first.",
             )
             if (info.int("format") == OLD_ACCOUNT_FORMAT) throw NeedsConversion(username)
+            info = try {
+                SealedInfo.open(info, key, username)
+            } catch (e: NamesDamaged) {
+                val record = secrets.protect(secret, username, password)
+                Disk.writeText(File(folder, KEYSET_FILE), me.text("keyset") ?: "")
+                Disk.writeText(File(folder, RECOVERY_FILE), me.text("recovery") ?: "")
+                val stored = info.with("server" to server, "secret_key" to record)
+                writeStored(username, stored)
+                return opened(username, stored, keyset, secret, loginKey)
+            }
         } else if (folder.exists()) {
             throw IllegalStateException(
                 "A folder for “$username” is already there ($folder) but holds no account. Move it away to use this name.",
@@ -228,7 +280,7 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
         ).without("convert")
         Disk.writeText(File(folder, KEYSET_FILE), me.text("keyset") ?: "")
         Disk.writeText(File(folder, RECOVERY_FILE), me.text("recovery") ?: "")
-        writeInfo(username, info)                       // last: it makes it an account
+        writeInfo(username, info, key)                  // last: it makes it an account
         return Account(this, username, info, keyset, secret, loginKey)
     }
 
@@ -356,8 +408,18 @@ class Account internal constructor(
     var loginKey: ByteArray?,
     /** This unlock renewed how the Secret Key is kept: it is now locked to this device too. */
     val secretKeyUpgraded: Boolean = false,
+    namesDamaged: Boolean = false,
 ) {
+    /** Everything account.json says, in the clear. It is sealed whenever it is written ([SealedInfo]). */
     var info: JsonObject = info
+        private set
+
+    /**
+     * What this phone kept about vaults and contacts does not open: the
+     * account shows its Personal vault only, syncs and shares nothing and
+     * writes nothing over it, until [forgetNames].
+     */
+    var namesDamaged: Boolean = namesDamaged
         private set
     private val vaultKeys = mutableMapOf<String, ByteArray>()
     private val tooNew = mutableMapOf<String, String>()
@@ -371,8 +433,30 @@ class Account internal constructor(
     val signingKey: String get() = ac.b64(ac.signingKeyOf(keyset))
     val secretKeyText: String get() = ac.formatSecretKey(secret)
 
+    private val namesKey = SealedInfo.key(keyset)
+
     private fun writeInfo(fresh: JsonObject) {
-        info = store.writeSettings(username, fresh)
+        requireNames()
+        info = store.writeSettings(username, fresh, namesKey)
+    }
+
+    /** [NamesDamaged] unless the vaults and contacts are known: before anything that trusts or changes them. */
+    fun requireNames() {
+        if (namesDamaged) throw NamesDamaged(username)
+    }
+
+    /**
+     * The user's decision after [NamesDamaged]: start the lists again, as on
+     * a new phone. A sync brings back the vaults that are on the server; a
+     * vault on this phone only is lost, and every contact is new again (its
+     * fingerprint not compared). The part that does not open is kept in the
+     * file, unread: the keys of such a vault are in it.
+     */
+    fun forgetNames() {
+        if (!namesDamaged) return
+        info = store.writeSettings(username, info.with(
+            "fingerprints_seen" to JsonObject(emptyMap()), "vaults" to JsonObject(emptyMap())), namesKey)
+        namesDamaged = false
     }
 
     /** Settings that are this device's own (sync on unlock and the like). */
@@ -538,6 +622,7 @@ class Account internal constructor(
 
     /** A further vault, empty, made on this device; its key wrapped to this account. */
     fun createVault(name: String): VaultFile {
+        requireNames()
         val clean = AccountStore.cleanVaultName(name)
         if (nameTaken(clean)) throw IllegalArgumentException("There is already a vault called “$clean”.")
         val id = ac.newVaultId()
@@ -658,10 +743,10 @@ class Account internal constructor(
     fun changePassword(newPassword: String, beforeWrite: ((String, ByteArray) -> Unit)? = null) {
         val (sealed, login) = ac.resealWithNewPassword(username, keyset, newPassword, secret)
         beforeWrite?.invoke(sealed, login)
-        val fresh = info.with("secret_key" to store.secrets.protect(secret, username, newPassword))
+        val record = store.secrets.protect(secret, username, newPassword)
         Disk.writeText(store.path(username, AccountStore.KEYSET_FILE), sealed)
-        store.writeInfo(username, fresh)                // with the new record, unlike writeInfo above
-        info = fresh
+        store.writeSecretRecord(username, record)       // only the record: the names stay as they are, damaged ones too
+        info = info.with("secret_key" to record)
         loginKey = login
     }
 

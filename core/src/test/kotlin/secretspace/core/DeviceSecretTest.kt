@@ -175,15 +175,15 @@ class DeviceSecretTest {
         assertFailsWith<CryptoError> { phone.unlock("alex", "wrong") }
         assertEquals("password", scheme(home.record()))
         assertTrue(keys.held.isEmpty())                                  // a wrong password makes nothing
-        val before = home.json().readText()
+        val before = AccountStore(home, cheap).unlock("alex", "pw").info
         val first = phone.unlock("alex", "pw")
         assertTrue(first.secretKeyUpgraded)
         assertEquals(kit, first.secretKeyText)
         assertEquals("device", scheme(home.record()))
         assertEquals(home.record(), first.info["secret_key"])
-        // nothing else in account.json changed
-        fun rest(text: String) = kotlinx.serialization.json.Json.parseToJsonElement(text).jsonObject.without("secret_key")
-        assertEquals(rest(before), rest(home.json().readText()))
+        // nothing else that account.json says changed
+        fun rest(info: JsonObject) = info.without("secret_key").without("format")
+        assertEquals(rest(before), rest(phone.unlock("alex", "pw").info))
         val after = home.json().readText()
         val again = phone.unlock("alex", "pw")
         assertFalse(again.secretKeyUpgraded)

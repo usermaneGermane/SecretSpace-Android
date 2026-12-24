@@ -468,6 +468,7 @@ object AccountSync {
 
     /** A server session for an open account. */
     fun loggedIn(account: Account, server: AccountServer? = null): AccountServer {
+        account.requireNames()                         // no known contacts to check anyone's keys against
         val session = server ?: serverFor(account)
         if (account.loginKey == null) throw SyncError("Lock and unlock the account once, then sync.")
         session.checkApi()
@@ -524,6 +525,7 @@ object AccountSync {
      * unless it worked; the next Sync puts the vaults there.
      */
     fun connect(account: Account, url: String, caFile: String, signUpCode: String): String {
+        account.requireNames()
         val login = account.loginKey ?: throw SyncError("Lock and unlock the account once, then connect.")
         val server = AccountServer(url.trim(), caFile)
         server.checkApi()
@@ -1048,6 +1050,8 @@ object AccountSync {
                 file.save(data)
                 if (stored.blob != null) file.saveBase(data, baseOrigin(server.url, stored.revision))
             }
+            // Its vaults and contacts here are damaged: the user decides about that first (Account.forgetNames).
+            if (account.namesDamaged) return SignedIn(account, data, VaultChanges())
             // The account's other vaults come with it, so a new phone opens with everything.
             val changes = reconcileVaults(account, server)
             for (vaultId in syncableVaults(account, server)) {

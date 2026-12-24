@@ -35,6 +35,26 @@ private fun PhoneLockNotice(state: AppState) {
     )
 }
 
+/** The vaults and contacts this phone kept do not open (5.1.8): said at every unlock until the user decides. */
+@Composable
+private fun NamesDamagedNotice(state: AppState) {
+    val onServer = state.open?.account?.server != null
+    AlertDialog(
+        onDismissRequest = { }, containerColor = Look.c.card, shape = Radius.dialog,
+        title = { Text("Vault list damaged", style = Type.heading) },
+        text = {
+            Text("The list of your other vaults and of the people you know on this phone cannot be read. The file is " +
+                "damaged, or someone changed it. Your Personal vault is fine; nothing is synced for now.\n\n" +
+                "Start again makes a new list. " +
+                (if (onServer) "The vaults on your server come back. " else "") +
+                "A vault that is on this phone only is lost, and you must compare the fingerprints of your contacts again.",
+                style = Type.body, color = Look.c.muted)
+        },
+        confirmButton = { MainButton("Start again", { state.forgetNames() }) },
+        dismissButton = { QuietButton("Not now", { state.namesNoticeLater() }) },
+    )
+}
+
 /** The screen the state names, the line saying what runs, messages, and a sync's question. */
 @Composable
 fun Root(state: AppState) {
@@ -46,7 +66,8 @@ fun Root(state: AppState) {
         }
     }
     state.question?.let { ConflictDialog(state, it) }
-    if (state.phoneLockNotice && state.question == null && state.busy == null) PhoneLockNotice(state)
+    if (state.namesNotice && state.busy == null) NamesDamagedNotice(state)
+    else if (state.phoneLockNotice && state.question == null && state.busy == null) PhoneLockNotice(state)
     Scaffold(containerColor = Look.c.bg, snackbarHost = {
         SnackbarHost(snackbar) { data ->
             // A toast as on the PC: the card colour, the text colour, a quiet Dismiss.
