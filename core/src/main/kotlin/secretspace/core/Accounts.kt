@@ -40,7 +40,7 @@ class NeedsConversion(val username: String) : Exception(
  *
  * One made on a PC opens here, Secret Key storage permitting. One written
  * here is format 3 since 5.1.8: the names of vaults and contacts in its
- * account.json are sealed ([SealedInfo]), which the PC does not read.
+ * account.json are sealed ([SealedInfo]), as the PC does from 5.3.7 on.
  */
 class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStore()) {
     companion object {
@@ -165,7 +165,7 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
                        loginKey: ByteArray, upgraded: Boolean = false): Account = try {
         Account(this, username, SealedInfo.open(stored, SealedInfo.key(keyset), username), keyset, secret, loginKey, upgraded)
     } catch (e: NamesDamaged) {
-        Account(this, username, SealedInfo.clear(stored), keyset, secret, loginKey, upgraded, namesDamaged = true)
+        Account(this, username, SealedInfo.withoutSealed(stored), keyset, secret, loginKey, upgraded, namesDamaged = true)
     }
 
     /**
@@ -449,7 +449,8 @@ class Account internal constructor(
      * The user's decision after [NamesDamaged]: start the lists again, as on
      * a new phone. A sync brings back the vaults that are on the server; a
      * vault on this phone only is lost, and every contact is new again (its
-     * fingerprint not compared).
+     * fingerprint not compared). The part that does not open is kept in the
+     * file, unread: the keys of such a vault are in it.
      */
     fun forgetNames() {
         if (!namesDamaged) return

@@ -86,6 +86,16 @@
   {"saved": "http://router", "page": "evil.router", "match": false},
   {"saved": "http://nas.home.arpa", "page": "photos.nas.home.arpa", "match": true},
 
+  {"saved": "https://amazonaws.com", "page": "bucket.s3.amazonaws.com", "match": false},
+  {"saved": "https://amazonaws.com", "page": "s3.amazonaws.com", "match": false},
+  {"saved": "https://amazonaws.com", "page": "status.amazonaws.com", "match": true},
+  {"saved": "https://www.amazonaws.com", "page": "bucket.s3.amazonaws.com", "match": false},
+  {"saved": "https://bucket.s3.amazonaws.com", "page": "www.bucket.s3.amazonaws.com", "match": true},
+  {"saved": "https://azure.com", "page": "shop.cloudapp.azure.com", "match": true},
+  {"saved": "https://azure.com", "page": "portal.azure.com", "match": true},
+  {"saved": "https://kawasaki.jp", "page": "shop.osaka.kawasaki.jp", "match": false},
+  {"saved": "https://kawasaki.jp", "page": "city.kawasaki.jp", "match": false},
+
   {"saved": "ssh://example.com", "page": "example.com", "match": false},
   {"saved": "ftp://example.com", "page": "example.com", "match": false},
   {"saved": "", "page": "example.com", "match": false},

@@ -75,17 +75,20 @@ object Matching {
      *
      * A saved host that is a public suffix itself (github.io, co.uk: anyone
      * can have a site under it) matches only that exact host, and so does an
-     * IP address or a single-label name (localhost, router).
+     * IP address or a single-label name (localhost, router). Nor is an entry
+     * for amazonaws.com offered on bucket.s3.amazonaws.com: s3.amazonaws.com is
+     * a public suffix, so that page is somebody else's.
      */
     fun sameSite(address: String?, page: String?): Boolean {
         val saved = siteOf(address) ?: return false
         val here = siteOf(page) ?: return false
         if (saved == here) return true
         if (Ip.isIp(saved) || Ip.isIp(here)) return false
-        val site = saved.removePrefix("www.")
-        if (here != site && !here.endsWith(".$site")) return false      // (the list is asked only for a likely match)
-        if (!PublicSuffixes.isSuffix(site)) return true
-        return site != saved && here.endsWith(".$saved")
+        val short = saved.removePrefix("www.")
+        if (here != short && !here.endsWith(".$short")) return false      // (the list is asked only for a likely match)
+        val site = if (PublicSuffixes.isSuffix(short)) saved else short
+        return here == site ||
+            here.endsWith(".$site") && PublicSuffixes.labelsOf(here) < PublicSuffixes.count(site)
     }
 
     private fun appWords(packageName: String) =

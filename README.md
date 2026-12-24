@@ -109,8 +109,8 @@ on your own network. The iPhone app is a separate project.
 **Names in `account.json` are sealed.** The file held the names of your
 vaults, and the usernames and key fingerprints of the people you share with,
 in clear text. Now it is format 3: all of that is one AES-256-GCM blob
-(`names`: version, nonce, ciphertext) that opens only with a key made from
-the account's personal vault key (HKDF-SHA256, a label of its own), bound to
+(`sealed`: version, nonce, ciphertext, the same as in the PC apps from 5.3.7
+on) that opens only with a key made from the account's personal vault key (HKDF-SHA256, a label of its own), bound to
 the username. What stays in the clear is what the app needs before an unlock:
 
 | In the clear | Why |
@@ -120,6 +120,7 @@ the username. What stays in the clear is what the app needs before an unlock:
 | `secret_key` | the sealed Secret Key record: it opens the account |
 | `personal_vault` | the id (no name) of the vault the account key is for; a sign-in checks that it is the same account |
 | `server` | the server's address and certificate file: a recovery with the 12 words asks the server before anything is open |
+| `sealed_damaged` | only after *Start again* (below): the sealed part that did not open, kept unread |
 
 Everything else, also a field a later version adds, is sealed. How many
 vaults there are can still be counted from the files in `vaults/`, whose
@@ -133,10 +134,11 @@ names are random ids.
   opens the Personal vault, says *Vault list damaged* and syncs, shares and
   changes nothing: known contacts are never quietly forgotten. **Start again**
   makes a new list: vaults on the server come back, a vault on this phone
-  only is lost, and contacts must be compared again.
+  only is lost, and contacts must be compared again. The part that did not
+  open stays in the file, unread, in case it can still be read one day.
 - **5.1.7 and older** say *made by a newer SecretSpace; update this one* and
-  change nothing. The PC app does the same with an account folder copied from
-  the phone: export the vaults, or sign in from the server there.
+  change nothing. So does a PC app up to 5.3.6 with an account folder copied
+  from the phone; from 5.3.7 on it opens it.
 - It does not protect against someone who can write the app's files and puts
   back an older copy of the whole file, and copies made before
   the update still hold the names in the clear.
@@ -148,7 +150,8 @@ have it there, set its Address to `https://example.com`. A `www.` in front of
 the saved host does not count. If the saved host is a *public suffix*, a name
 under which anyone can have a site (`github.io`, `co.uk`, `herokuapp.com`),
 only that exact host matches; so do IP addresses and single names like
-`localhost`. The suffixes are a snapshot of the
+`localhost`. A public suffix between the two counts as well: an entry for
+`amazonaws.com` is not offered on `bucket.s3.amazonaws.com`. The suffixes are a snapshot of the
 [Public Suffix List](https://publicsuffix.org/) inside the app
 (`core/src/main/resources/secretspace/core/public_suffix_list.txt`); nothing is
 fetched. `tools/make_public_suffix_list.py` makes it again from a newer list,
@@ -180,8 +183,9 @@ passwords on the copy. Now it takes **both** the master password and a
   again at each unlock.
 - **removing the account** from the phone deletes its device key.
 
-(Until 5.1.7 an account folder copied from the phone still opened on a PC,
-with the Emergency Kit; from 5.1.8 on it does not, see above.)
+An account folder copied from the phone to a PC still opens there, with the
+Emergency Kit: the PC does not know the scheme and asks for the Secret Key.
+(From 5.1.8 on the PC app must be 5.3.7 or newer, see above.)
 This does not protect against someone who controls the running phone (root),
 nor a copy of the files made before the update.
 

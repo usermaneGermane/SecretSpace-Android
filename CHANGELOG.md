@@ -13,7 +13,7 @@ Every released version of SecretSpace-Android, newest first. Built from the [Git
 - **Names are sealed:** a settings file of the app (`account.json`) held the names of your vaults and the usernames and fingerprints of the people you share with in clear text. Someone with a copy of the app's files could read them, but no passwords. They are now encrypted and open only when the account is unlocked.
 - **By itself:** an account already on the phone is changed at its next unlock. If that fails, the old file stays and the unlock goes on.
 - **If that list is ever damaged or changed by someone,** the app now says so and does not sync until you decide. It never quietly starts again with "nobody known yet".
-- **Older versions cannot open the new file.** After this update, SecretSpace for Android 5.1.7 or older says the account was made by a newer version. The PC app says the same about a copy of the phone's account folder. A copy of the app's files made before this update still holds the names in clear text.
+- **Older versions cannot open the new file.** After this update, SecretSpace for Android 5.1.7 or older says the account was made by a newer version. A PC app older than 5.3.7 says the same about a copy of the phone's account folder. A copy of the app's files made before this update still holds the names in clear text.
 
 No change to the vault format, the account on the server or the sync protocol.
 

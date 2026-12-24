@@ -51,16 +51,28 @@ object PublicSuffixes {
         return false
     }
 
+    fun count(host: String) = host.count { it == '.' } + 1
+
     /**
-     * Is ``host`` (as [Matching.siteOf] gives it, no IP address) itself a
-     * public suffix? By the list's algorithm: an exception rule (!) goes
-     * first, then a rule of that very name or a wildcard one (*.) over it;
-     * a single label (com, localhost, router) always is one, by the list's
-     * default rule "*".
+     * How many of the last labels of ``host`` (as [Matching.siteOf] gives it,
+     * no IP address) are its public suffix: 1 for example.com, 2 for
+     * example.co.uk and example.github.io. By the list's algorithm: an
+     * exception rule (!) goes first, then the longest rule of that very name
+     * or a wildcard one (*.) over it; without one the last label (com,
+     * localhost, router). All of them when the list is missing.
      */
-    fun isSuffix(host: String): Boolean {
-        if (rules == null || '.' !in host) return true
-        if (hasRule("!$host")) return false
-        return hasRule(host) || hasRule("*." + host.substringAfter('.'))
+    fun labelsOf(host: String): Int {
+        val labels = host.split('.')
+        if (rules == null) return labels.size
+        var most = 1
+        for (i in 0 until labels.size - 1) {
+            val name = labels.subList(i, labels.size).joinToString(".")
+            if (hasRule("!$name")) return labels.size - i - 1
+            if (hasRule(name) || hasRule("*." + name.substringAfter('.'))) most = maxOf(most, labels.size - i)
+        }
+        return most
     }
+
+    /** Is ``host`` itself a public suffix? */
+    fun isSuffix(host: String): Boolean = labelsOf(host) >= count(host)
 }

@@ -65,7 +65,7 @@ class SealedInfoTest {
     }
 
     private fun assertSealed() {
-        assertEquals(SealedInfo.CLEAR + SealedInfo.FIELD, onDisk().keys)
+        assertEquals(SealedInfo.CLEAR - SealedInfo.DAMAGED + SealedInfo.FIELD, onDisk().keys - SealedInfo.DAMAGED)
         assertEquals(3, onDisk().int("format"))
         val text = file.readText()
         for (name in listOf("bob-b", "Family", "fingerprints_seen", "vaults", "verified", "pq_", "public_key", "members"))
@@ -83,16 +83,17 @@ class SealedInfoTest {
         assertWhole(store.unlock("alex", "pw"))
     }
 
-    /** The bytes the design says, made with Python's cryptography: the iPhone's test has the same ones. */
+    /** The bytes the design says, made with the PC's code (seal_account_info): the iPhone's test has the same ones. */
     @Test fun theBlobIsTheOneOfTheDesign() {
         val key = SealedInfo.key(mapOf("personal_vault_key" to "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="))
         val info = Json.parseToJsonElement("""{"format":3,"username":"Mária","server":null,
             "vaults":{"ab":{"name":"Wörk"}},"fingerprints_seen":{"bob ✓":{"verified":true}}}""").jsonObject
         val stored = SealedInfo.seal(info, key, "Mária", ByteArray(12) { it.toByte() })
-        assertEquals("Y/xAcEqivsDltAD5Iw7GbGXR2T3TiEh9q6XekAnuWynV353y6lTxjUO+4TBJOIvWG4jvT8XMklZWKSQ4wN90va+jqjhiKnUMmPpiOSb/" +
-            "xxNu75k0jdlymqJvY1JoLUb6zfBINw==", stored.obj("names")!!.text("sealed"))
-        assertEquals("AAECAwQFBgcICQoL", stored.obj("names")!!.text("nonce"))
+        assertEquals("bhmVjI/rF8E9T6QGRt/LN/znqCkAA44csgbKybxhe7pATwAFgXkoPIsnFWkkrz8z8jmYl328Lfh/N0OSzdlRIX/Dkq" +
+            "xaQ64BhUYMTzo+pYccVtfkYD/Z0yk4d0TbyvugshDG1w==", stored.obj("sealed")!!.text("ciphertext"))
+        assertEquals("AAECAwQFBgcICQoL", stored.obj("sealed")!!.text("nonce"))
         assertEquals(info, SealedInfo.open(stored, key, "Mária"))
+        assertEquals(info, SealedInfo.open(stored, key, "Ma\u0301ria"))              // the same name, written in another way
         assertFailsWith<NamesDamaged> { SealedInfo.open(stored, key, "Maria") }      // bound to the account
         assertFailsWith<NamesDamaged> { SealedInfo.open(stored, ac.randomBytes(32), "Mária") }
     }
@@ -140,9 +141,9 @@ class SealedInfoTest {
         assertFalse(locked.unlock("alex", "pw").secretKeyUpgraded)
         assertSealed(); assertEquals("password", scheme())
         keys.busy = false
-        val names = onDisk()["names"]
+        val names = onDisk()["sealed"]
         assertTrue(locked.unlock("alex", "pw").secretKeyUpgraded)
-        assertSealed(); assertEquals("device", scheme()); assertEquals(names, onDisk()["names"])
+        assertSealed(); assertEquals("device", scheme()); assertEquals(names, onDisk()["sealed"])
         assertWhole(locked.unlock("alex", "pw"))
 
         val old = locked.unlock("alex", "pw").info.with("format" to JsonPrimitive(2))
@@ -180,16 +181,16 @@ class SealedInfoTest {
     // ------------------------------------------------------------------ damage
     /** Every way the blob can be broken; what is left opens, and nothing takes it for "nobody known yet". */
     private fun broken(good: JsonObject): Map<String, JsonObject> {
-        val names = good.obj("names")!!
-        fun names(vararg p: Pair<String, kotlinx.serialization.json.JsonElement>) = good.with("names" to names.with(*p))
-        val flipped = ac.unb64(names.text("sealed"), "x").also { it[5] = (it[5].toInt() xor 1).toByte() }
-        val cut = ac.unb64(names.text("sealed"), "x").copyOf(10)
-        return mapOf("flipped" to names("sealed" to JsonPrimitive(ac.b64(flipped))), "cut" to names("sealed" to JsonPrimitive(ac.b64(cut))),
-            "empty" to names("sealed" to JsonPrimitive("")), "no base64" to names("sealed" to JsonPrimitive("?")),
+        val names = good.obj("sealed")!!
+        fun names(vararg p: Pair<String, kotlinx.serialization.json.JsonElement>) = good.with("sealed" to names.with(*p))
+        val flipped = ac.unb64(names.text("ciphertext"), "x").also { it[5] = (it[5].toInt() xor 1).toByte() }
+        val cut = ac.unb64(names.text("ciphertext"), "x").copyOf(10)
+        return mapOf("flipped" to names("ciphertext" to JsonPrimitive(ac.b64(flipped))), "cut" to names("ciphertext" to JsonPrimitive(ac.b64(cut))),
+            "empty" to names("ciphertext" to JsonPrimitive("")), "no base64" to names("ciphertext" to JsonPrimitive("?")),
             "nonce" to names("nonce" to JsonPrimitive(ac.b64(ByteArray(12)))), "short nonce" to names("nonce" to JsonPrimitive("AAAA")),
-            "version" to names("v" to JsonPrimitive(0)), "gone" to good.without("names"), "null" to good.with("names" to JsonNull),
-            "called old" to good.with("format" to JsonPrimitive(2), "names" to JsonNull),
-            "replaced by clear ones" to good.without("names").with("vaults" to JsonObject(emptyMap()),
+            "version" to names("v" to JsonPrimitive(0)), "gone" to good.without("sealed"), "null" to good.with("sealed" to JsonNull),
+            "called old" to good.with("format" to JsonPrimitive(2), "sealed" to JsonNull),
+            "replaced by clear ones" to good.without("sealed").with("vaults" to JsonObject(emptyMap()),
                 "fingerprints_seen" to JsonObject(emptyMap())))
     }
 
@@ -226,7 +227,7 @@ class SealedInfoTest {
         account(old = false)
         NewAccount.prepare(store, "eve", "pw", 1, 64, 1).createHere(store)
         val eve = Json.parseToJsonElement(File(home, "accounts/eve/account.json").readText()).jsonObject
-        write(onDisk().with("names" to eve["names"]!!))
+        write(onDisk().with("sealed" to eve["sealed"]!!))
         assertTrue(store.unlock("alex", "pw").namesDamaged)
     }
 
@@ -235,23 +236,25 @@ class SealedInfoTest {
         account.setServer(null)
         val good = onDisk()
         store.unlock("alex", "pw").changePassword("new pw")
-        assertEquals(good["names"], onDisk()["names"])
+        assertEquals(good["sealed"], onDisk()["sealed"])
         assertNotEquals(good["secret_key"], onDisk()["secret_key"])
         assertEquals(2, store.unlock("alex", "new pw").vaultIds().size)
         write(broken(onDisk()).getValue("flipped"))
-        val bad = onDisk()["names"]
+        val bad = onDisk()["sealed"]
         store.unlock("alex", "new pw").changePassword("third")           // also while they are damaged
-        assertEquals(bad, onDisk()["names"])
+        assertEquals(bad, onDisk()["sealed"])
         assertTrue(store.unlock("alex", "third").namesDamaged)
     }
 
     @Test fun onlyTheUserStartsTheListsAgain() {
         account(old = false)
-        write(broken(onDisk()).getValue("flipped"))
+        val bad = broken(onDisk()).getValue("flipped")
+        write(bad)
         val account = store.unlock("alex", "pw")
         account.forgetNames()
         assertFalse(account.namesDamaged)
         assertSealed()
+        assertEquals(bad["sealed"], onDisk()["sealed_damaged"])         // kept: the keys of a vault on this phone only are in it
         account.createVault("New")
         val again = store.unlock("alex", "pw")
         assertFalse(again.namesDamaged)
@@ -275,7 +278,7 @@ class SealedInfoTest {
         account(old = false)
         val good = onDisk()
         for (later in listOf(good.with("format" to JsonPrimitive(4)),
-            good.with("names" to good.obj("names")!!.with("v" to JsonPrimitive(2))))) {
+            good.with("sealed" to good.obj("sealed")!!.with("v" to JsonPrimitive(2))))) {
             write(later)
             val e = assertFailsWith<IllegalStateException> { store.unlock("alex", "pw") }
             assertContains(e.message!!, "newer SecretSpace")
