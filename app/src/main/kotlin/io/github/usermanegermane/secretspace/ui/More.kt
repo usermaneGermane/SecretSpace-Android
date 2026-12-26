@@ -94,6 +94,8 @@ fun ArchiveScreen(state: AppState, vaultId: String) {
     }
 }
 
+const val PRIVACY_POLICY = "https://github.com/usermaneGermane/SecretSpace-Android/blob/main/PRIVACY.md"
+
 @Composable
 fun SettingsScreen(state: AppState) {
     val open = state.open ?: return
@@ -146,6 +148,7 @@ fun SettingsScreen(state: AppState) {
             Gap(Sp.l)
             QuietButton("Remove this account from this phone", { password = ""; removing = true }, danger = true)
             Gap(Sp.l)
+            LinkButton("Privacy policy", { openLink(context, PRIVACY_POLICY) })
             Muted("SecretSpace for Android ${AppVersion.VERSION}", style = Type.caption)
         }
     }

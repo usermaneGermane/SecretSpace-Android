@@ -69,6 +69,8 @@ class Question(val vaultName: String, val result: Merge.Result, val answer: Comp
 class AppState(private val context: Context) {
     val home = File(context.filesDir, "home")
     val store = AccountStore(home, DeviceSecretStore(keystoreDeviceKeys(context)))
+    /** May the app reach a server on the local network (Android 17)? Checked before every connection to one. */
+    val local = LocalAccess(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     var open by mutableStateOf<OpenAccount?>(null)
@@ -106,6 +108,7 @@ class AppState(private val context: Context) {
     var away = false
 
     init {
+        AccountServer.beforeContact = local::check
         home()
         if (Updates.atStart(Prefs.checkUpdates)) checkForUpdate(quiet = true)
     }
@@ -131,6 +134,8 @@ class AppState(private val context: Context) {
         scope.launch {
             try {
                 work()
+            } catch (e: LocalNetworkRefused) {
+                if (!e.dropped) local.refused = true
             } catch (e: Exception) {
                 message = e.message ?: e.javaClass.simpleName
             } finally {
@@ -399,12 +404,17 @@ class AppState(private val context: Context) {
             // As on the PC: by itself after the unlock; questions wait until Sync is pressed.
             busy = "Syncing…"
             try {
-                val report = withContext(Dispatchers.IO) { account.sync { _, _ -> null } }
+                val report = withContext(Dispatchers.IO) {
+                    local.quietly(LocalAccessRules.Moment.AFTER_UNLOCK) { account.sync { _, _ -> null } }
+                }
                 val waiting = report.leftForLater
                 val listed = vaultListLines(report)
                 if (waiting.isNotEmpty()) say("Synced. Changes on both sides wait in " + waiting.joinToString(", ") +
                     ": press Sync to decide.")
                 else if (listed.isNotEmpty()) say(listed.joinToString("\n"))
+            } catch (e: LocalNetworkRefused) {
+                if (e.fresh) local.refused = true
+                else if (!e.dropped && local.front != null) say("Sync did not run: ${e.message}")
             } catch (e: Exception) {
                 say("Sync did not run: ${e.message}")
             }
@@ -428,12 +438,16 @@ class AppState(private val context: Context) {
         checking = true
         scope.launch {
             try {
-                val removed = withContext(Dispatchers.IO) { account.checkMembership() }
+                val removed = withContext(Dispatchers.IO) {
+                    local.quietly(LocalAccessRules.Moment.AFTER_UNLOCK) { account.checkMembership() }
+                }
                 if (open !== account || removed.isEmpty()) return@launch      // locked meanwhile: nothing to show
                 // the vault on screen may be one that was just removed
                 if (vaultId != ALL && vaultId !in account.account.vaultIds()) vaultId = account.account.personalId
                 say("No longer shared with you, so removed from this device: " + removed.joinToString(", "))
                 changed()
+            } catch (e: LocalNetworkRefused) {
+                if (e.fresh) local.refused = true                             // said once, right after the no
             } catch (e: Exception) {
                 // unreachable, or the login refused: the vaults stay until the server answers
             } finally {
@@ -457,7 +471,11 @@ class AppState(private val context: Context) {
         val url = account.account.server?.text("url") ?: return
         scope.launch {
             val found = try {
-                withContext(Dispatchers.IO) { AdminPage.from(url, AccountSync.serverFor(account.account).health()) }
+                withContext(Dispatchers.IO) {
+                    local.quietly(LocalAccessRules.Moment.NEVER_ASK) {
+                        AdminPage.from(url, AccountSync.serverFor(account.account).health())
+                    }
+                }
             } catch (e: Exception) {
                 AdminPage.Hidden
             }
@@ -484,6 +502,7 @@ class AppState(private val context: Context) {
     }
 
     fun lock() {
+        local.drop()
         adminPage = AdminPage.Hidden
         question?.answer?.complete(null)
         question = null

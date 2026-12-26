@@ -44,6 +44,13 @@ class NeedsNewerApp(message: String) : SyncError(message)
  */
 open class AccountServer(url: String, private val caFile: String = "", private val timeoutMs: Int = 20_000) {
     companion object {
+        /**
+         * Runs before a server object's first connection, on the calling thread
+         * (the app: may it reach the local network?). What it throws is the
+         * call's error, and nothing was sent.
+         */
+        @Volatile var beforeContact: ((url: String) -> Unit)? = null
+
         const val API_VERSION = 2
         const val FEATURE_VAULTS = "vaults"
         const val FEATURE_SHARING = "sharing"
@@ -81,6 +88,7 @@ open class AccountServer(url: String, private val caFile: String = "", private v
     var version: String = ""
         private set
     private var features: List<String>? = null
+    private var mayContact = false
     /**
      * Set by AccountSync.loggedIn: logs this session in again. A call the
      * server answers 401 (the session expired, or another device ended it)
@@ -168,6 +176,10 @@ open class AccountServer(url: String, private val caFile: String = "", private v
     /** One HTTP exchange. Answers are JSON objects. */
     internal open fun exchange(method: String, path: String, body: JsonElement? = null,
                                headers: Map<String, String> = emptyMap()): JsonObject {
+        if (!mayContact) {
+            beforeContact?.invoke(url)
+            mayContact = true
+        }
         val connection = try {
             URI(url + path).toURL().openConnection() as HttpURLConnection
         } catch (e: Exception) {

@@ -77,8 +77,14 @@ The store updates the app, under the store's own privacy policy.
   and password fields and the name of the site or app, to offer matching
   logins. It fills in only the login you pick, and does not save or send what
   it saw of the form.
+- **Nearby devices** (Android 17 and newer): asked only when your server is on
+  your local network, because Android then lets no app connect there without
+  it. The app uses it to connect to your server, and does not look for or
+  contact other devices. You can take it back in Android's settings; your
+  vaults on the phone keep working.
 - **Internet:** only for your server and, in the app from GitHub, the update
-  check. A web address or admin page you open goes to your browser.
+  check. The app also reads which network the phone is in, to tell why a server
+  cannot be reached; this stays on the phone. A web address or admin page you open goes to your browser.
 
 ## How to delete your data
 

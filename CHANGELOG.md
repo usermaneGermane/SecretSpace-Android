@@ -2,6 +2,22 @@
 
 Every released version of SecretSpace-Android, newest first. Built from the [GitHub releases](https://github.com/usermaneGermane/SecretSpace-Android/releases). Download, install and checksum notes are left out: they are on each release page. Pre-releases (test versions) are marked.
 
+## [5.1.10](https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v5.1.10) - 2026-12-26
+
+**SecretSpace for Android 5.1.10:** the app reaches a server on your own network again on Android 17, and says what is wrong if it may not.
+
+- **The problem:** from Android 17 on, an app may connect to devices on your local network only if you allow it. SecretSpace did not ask, so on Android 17 signing in and syncing with a server at home (for example `https://192.168.1.10:59872`) ended after 20 seconds with *Could not reach…*.
+- **Now it asks,** just before the first contact with such a server: first in its own words, then Android asks. Android calls this permission *Nearby devices*. SecretSpace uses it for your server only.
+- **After this update,** an account that already syncs with a server at home is asked about once, right after you unlock. Choose *Allow* and syncing works again.
+- **Who is not asked:** phones with Android 16 or older, accounts on this phone only, and accounts on a server with a public internet address.
+- **If you say no,** your vaults on the phone keep working. Sync and everything else that needs the server then says so at once, with a button to Android's settings: **Apps → SecretSpace → Permissions → Nearby devices**.
+- **Settings has a link to the privacy policy.**
+- **Devices without a back camera** can install the app from an app store. Scanning a QR code is optional, as before.
+
+No change to the vault format, the account on the server or the sync protocol.
+
+**Works with** SecretSpace server 5.0 and 5.1, and every 5.x app.
+
 ## [5.1.9](https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v5.1.9) - 2026-12-24
 
 **SecretSpace for Android 5.1.9:** autofill no longer offers a login saved for https on an unencrypted page.

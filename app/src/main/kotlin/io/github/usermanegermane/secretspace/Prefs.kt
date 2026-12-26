@@ -28,6 +28,9 @@ object Prefs {
         private set
     var checkUpdates by mutableStateOf(false)
         private set
+    /** Android's question about the local network was answered with no (LocalAccess). */
+    var localRefused = false
+        private set
     /** The accounts whose one notice about the Secret Key and this phone (5.1.7) waits to be read. */
     var phoneLockNotices by mutableStateOf(emptySet<String>())
         private set
@@ -40,6 +43,7 @@ object Prefs {
         sortOrder = p.getString("sort_order", null)?.takeIf { v -> SORT_ORDERS.any { it.first == v } } ?: "modified_desc"
         lockMinutes = p.getInt("lock_minutes", DEFAULT_LOCK_MINUTES).takeIf { it in LOCK_CHOICES } ?: DEFAULT_LOCK_MINUTES
         checkUpdates = p.getBoolean("check_updates", false)
+        localRefused = p.getBoolean("local_network_refused", false)
         phoneLockNotices = notices(context).all.filterValues { it == true }.keys.toSet()
     }
 
@@ -77,6 +81,12 @@ object Prefs {
     fun setLockMinutes(context: Context, value: Int) {
         lockMinutes = value
         store(context).edit().putInt("lock_minutes", value).apply()
+    }
+
+    fun setLocalRefused(context: Context, refused: Boolean) {
+        if (refused == localRefused) return
+        localRefused = refused
+        store(context).edit().putBoolean("local_network_refused", refused).apply()
     }
 
     fun setCheckUpdates(context: Context, on: Boolean) {
