@@ -78,10 +78,14 @@ SDK; the Gradle wrapper fetches Gradle.
 
 ```bash
 ./gradlew :core:test                    # the core: cryptography, sync (sign-in tests skipped)
-./gradlew :app:testDebugUnitTest        # the app's unit tests
-./gradlew :app:assembleDebug            # a debug build: app/build/outputs/apk/debug/
+./gradlew :app:testGithubDebugUnitTest  # the app's unit tests
+./gradlew :app:assembleGithubDebug      # a debug build: app/build/outputs/apk/github/debug/
 ```
 
+- The app has two builds: `github` (the APK of the Releases page) and `store`
+  (Google Play and Samsung Galaxy Store), which never checks for updates
+  itself. Everything else is the same. For the store build use
+  `:app:testStoreDebugUnitTest`, `:app:assembleStoreDebug`; CI builds both.
 - The core is held byte for byte to test data made by the Windows app's own
   code. With a checkout of SecretSpace-Client-Windows beside this one:
   `python tools/make_vectors.py ../SecretSpace-Client-Windows/sourceFiles`

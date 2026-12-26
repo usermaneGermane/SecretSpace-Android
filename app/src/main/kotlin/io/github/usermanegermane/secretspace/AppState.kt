@@ -107,7 +107,7 @@ class AppState(private val context: Context) {
 
     init {
         home()
-        if (Prefs.checkUpdates) checkForUpdate(quiet = true)
+        if (Updates.atStart(Prefs.checkUpdates)) checkForUpdate(quiet = true)
     }
 
     /** The first screen: an account's unlock, or the welcome when this phone has none. */
@@ -600,8 +600,12 @@ class AppState(private val context: Context) {
     var newerRelease by mutableStateOf<secretspace.core.UpdateCheck.Release?>(null)
         private set
 
-    /** Ask GitHub now; ``quiet`` (the check at start) says nothing when there is nothing new or no answer. */
+    /**
+     * Ask GitHub now; ``quiet`` (the check at start) says nothing when there is nothing new or no answer.
+     * In a build from an app store it does nothing, whoever calls it ([Updates]).
+     */
     fun checkForUpdate(quiet: Boolean = false) {
+        if (!Updates.allowed()) return
         scope.launch {
             try {
                 val found = withContext(Dispatchers.IO) { secretspace.core.UpdateCheck.latest() }

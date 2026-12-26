@@ -41,6 +41,7 @@ import secretspace.core.AccountSync
 import io.github.usermanegermane.secretspace.Prefs
 import io.github.usermanegermane.secretspace.Biometric
 import io.github.usermanegermane.secretspace.Question
+import io.github.usermanegermane.secretspace.Updates
 import io.github.usermanegermane.secretspace.Screen
 import secretspace.core.AdminPage
 import secretspace.core.AppVersion
@@ -130,7 +131,7 @@ fun SettingsScreen(state: AppState) {
             Gap(Sp.m)
             AppearanceSettings()
             Gap(Sp.m)
-            UpdateSettings(state)
+            if (Updates.allowed()) UpdateSettings(state) else StoreUpdates()
             if (account.canWrite(vaultId)) {
                 Gap(Sp.m)
                 Card {
@@ -456,6 +457,16 @@ private fun AppearanceSettings() {
         Prefs.APPEARANCES.forEach { (value, label) ->
             RadioRow(Prefs.appearance == value, label) { Prefs.setAppearance(context, value) }
         }
+    }
+}
+
+/** Settings -> Updates in a build from an app store: the store updates the app, nothing is asked or offered here. */
+@Composable
+private fun StoreUpdates() {
+    Card {
+        SectionLabel("Updates")
+        Text("SecretSpace ${AppVersion.VERSION}", style = Type.bodyBold, color = Look.c.text)
+        Muted(Updates.STORE_TEXT, style = Type.caption)
     }
 }
 

@@ -39,7 +39,7 @@ change, so check each project's own website before you choose.
 | Platforms | Windows, Linux, Android, iPhone (in progress), browser extension | Windows, macOS, Linux, Android, iOS, browser extensions, web | Windows, macOS, Linux, browser extension; phones through other KeePass apps | Windows, macOS, Linux, Android, iOS, browser extensions, web |
 | Price | free | free plan and paid plans | free | paid subscription |
 
-**Help and contributing:** [questions and ideas (Discussions)](https://github.com/usermaneGermane/SecretSpace-Android/discussions) · [reporting a security problem](SECURITY.md) · [contributing](CONTRIBUTING.md) · [what changed in each version](CHANGELOG.md).
+**Help and contributing:** [questions and ideas (Discussions)](https://github.com/usermaneGermane/SecretSpace-Android/discussions) · [privacy policy](PRIVACY.md) · [reporting a security problem](SECURITY.md) · [contributing](CONTRIBUTING.md) · [what changed in each version](CHANGELOG.md).
 
 ## In more detail
 
@@ -650,7 +650,8 @@ screen uses a colour of its own.
   check when the app starts (off until you turn it on). The check is one
   request to GitHub for this app's releases. A newer version shows
   **Download**, which opens its APK (only a file of this app's own GitHub
-  releases) in your browser; you open the downloaded file to install it.
+  releases) in your browser; you open the downloaded file to install it. A
+  build from an app store has none of this: the store updates the app.
 - **Sort** the list by date or name (above the list), remembered. Search
   finds an entry by its name, username or address, as on the PC.
 - **All vaults** (the vault menu above the list): every vault's entries in
@@ -839,9 +840,16 @@ JDK 21, the Android SDK (platform 37.1) and Gradle (the wrapper fetches it):
 ```bash
 ./gradlew :core:test                                                    # sign-in tests skipped
 py -3 tools/lab_server.py ../SecretSpace-Client-Windows/sourceFiles -- ./gradlew :core:test
-./gradlew :app:assembleDebug                                            # the app
+./gradlew :app:assembleGithubDebug                                      # the app, as on the Releases page
+./gradlew :app:bundleStoreRelease                                       # the app for the app stores
 py -3 tools/make_vectors.py ../SecretSpace-Client-Windows/sourceFiles   # new test data
 ```
+
+Two builds of the same app, with the same id, version and signing key:
+`github` is the APK of the Releases page; `store` is for Google Play and the
+Samsung Galaxy Store and never asks GitHub for a newer version nor offers one,
+because the store updates the app. APKs are under
+`app/build/outputs/apk/<github or store>/`, bundles under `app/build/outputs/bundle/`.
 
 `env.sh` sets up the build environment used for development, kept apart from
 the rest of the PC (JDK, SDK, emulators). Releases are signed with the
