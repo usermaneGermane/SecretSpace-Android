@@ -64,14 +64,20 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+      # Two builds of the same app: "github" checks GitHub for a new version when
+      # asked, "store" (Google Play, Galaxy Store) never does.
       - name: App tests and a debug build
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+        run: ./gradlew --no-daemon :app:testGithubDebugUnitTest :app:assembleGithubDebug
+      - name: The same for the app stores' build, and an unsigned bundle
+        run: ./gradlew --no-daemon :app:testStoreDebugUnitTest :app:assembleStoreDebug :app:bundleStoreRelease
       - name: The Public Suffix List is in the APK, whole
         run: |
           list=secretspace/core/public_suffix_list.txt
-          unzip -p app/build/outputs/apk/debug/app-debug.apk "$list" | cmp - "core/src/main/resources/$list"
+          for flavor in github store; do
+            unzip -p "app/build/outputs/apk/$flavor/debug/app-$flavor-debug.apk" "$list" | cmp - "core/src/main/resources/$list"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/github/debug/app-github-debug.apk
           retention-days: 7

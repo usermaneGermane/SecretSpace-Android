@@ -41,6 +41,7 @@ import secretspace.core.AccountSync
 import io.github.usermanegermane.secretspace.Prefs
 import io.github.usermanegermane.secretspace.Biometric
 import io.github.usermanegermane.secretspace.Question
+import io.github.usermanegermane.secretspace.Updates
 import io.github.usermanegermane.secretspace.Screen
 import secretspace.core.AdminPage
 import secretspace.core.AppVersion
@@ -93,6 +94,8 @@ fun ArchiveScreen(state: AppState, vaultId: String) {
     }
 }
 
+const val PRIVACY_POLICY = "https://github.com/usermaneGermane/SecretSpace-Android/blob/main/PRIVACY.md"
+
 @Composable
 fun SettingsScreen(state: AppState) {
     val open = state.open ?: return
@@ -130,7 +133,7 @@ fun SettingsScreen(state: AppState) {
             Gap(Sp.m)
             AppearanceSettings()
             Gap(Sp.m)
-            UpdateSettings(state)
+            if (Updates.allowed()) UpdateSettings(state) else StoreUpdates()
             if (account.canWrite(vaultId)) {
                 Gap(Sp.m)
                 Card {
@@ -145,6 +148,7 @@ fun SettingsScreen(state: AppState) {
             Gap(Sp.l)
             QuietButton("Remove this account from this phone", { password = ""; removing = true }, danger = true)
             Gap(Sp.l)
+            LinkButton("Privacy policy", { openLink(context, PRIVACY_POLICY) })
             Muted("SecretSpace for Android ${AppVersion.VERSION}", style = Type.caption)
         }
     }
@@ -456,6 +460,16 @@ private fun AppearanceSettings() {
         Prefs.APPEARANCES.forEach { (value, label) ->
             RadioRow(Prefs.appearance == value, label) { Prefs.setAppearance(context, value) }
         }
+    }
+}
+
+/** Settings -> Updates in a build from an app store: the store updates the app, nothing is asked or offered here. */
+@Composable
+private fun StoreUpdates() {
+    Card {
+        SectionLabel("Updates")
+        Text("SecretSpace ${AppVersion.VERSION}", style = Type.bodyBold, color = Look.c.text)
+        Muted(Updates.STORE_TEXT, style = Type.caption)
     }
 }
 

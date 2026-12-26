@@ -37,11 +37,13 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        state.local.front = this
         state.cameBack()
     }
 
     override fun onStop() {
         super.onStop()
+        if (state.local.front === this) state.local.front = null
         state.wentAway()
     }
 }

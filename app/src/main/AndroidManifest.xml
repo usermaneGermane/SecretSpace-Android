@@ -2,9 +2,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- From Android 17: to reach a server on the user's own network. Asked just before the first
+         contact with one there, never for a server on the internet or an account on this phone only. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- Which network the phone is in, to tell if that permission is what stops a connection. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Only to read a 2FA QR code, and only when asked to. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <!-- CAMERA alone would mean "needs a back camera": a store would hide the app from devices without one. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- Unlock with fingerprint, face or the phone's PIN, when turned on in Settings. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 

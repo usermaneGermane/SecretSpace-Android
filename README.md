@@ -39,15 +39,16 @@ change, so check each project's own website before you choose.
 | Platforms | Windows, Linux, Android, iPhone (in progress), browser extension | Windows, macOS, Linux, Android, iOS, browser extensions, web | Windows, macOS, Linux, browser extension; phones through other KeePass apps | Windows, macOS, Linux, Android, iOS, browser extensions, web |
 | Price | free | free plan and paid plans | free | paid subscription |
 
-**Help and contributing:** [questions and ideas (Discussions)](https://github.com/usermaneGermane/SecretSpace-Android/discussions) · [reporting a security problem](SECURITY.md) · [contributing](CONTRIBUTING.md) · [what changed in each version](CHANGELOG.md).
+**Help and contributing:** [questions and ideas (Discussions)](https://github.com/usermaneGermane/SecretSpace-Android/discussions) · [privacy policy](PRIVACY.md) · [reporting a security problem](SECURITY.md) · [contributing](CONTRIBUTING.md) · [what changed in each version](CHANGELOG.md).
 
 ## In more detail
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 5.1.9: everything the PC app
+a password manager with its own sync server. **Version 5.1.10: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 5.1.9: [nothing saved for https on an http page](#new-in-519-nothing-saved-for-https-on-an-http-page);
+apps. New in 5.1.10: [servers on your own network, on Android 17](#new-in-5110-servers-on-your-own-network-on-android-17);
+in 5.1.9: [nothing saved for https on an http page](#new-in-519-nothing-saved-for-https-on-an-http-page);
 in 5.1.8: [the names of vaults and contacts are sealed, and autofill is stricter](#new-in-518-sealed-names-and-a-stricter-autofill);
 in 5.1.7: [the Secret Key is locked to the phone too](#new-in-517-the-secret-key-is-locked-to-the-phone);
 in 5.1.6: [the 2FA secret is hidden in the edit screen](#new-in-516-the-2fa-secret-is-hidden-in-the-edit-screen);
@@ -105,6 +106,35 @@ on your own network. The iPhone app is a separate project.
 | 28. The stored Secret Key opens only with the master password and a key in the phone's Android Keystore | done (5.1.7) |
 | 29. Vault and contact names in `account.json` are sealed; autofill by the saved host and its subdomains only, with the Public Suffix List | done (5.1.8) |
 | 30. Autofill on an `http://` page offers only entries saved for `http://`, as on the PC | done (5.1.9) |
+| 31. Android 17: the permission to reach a server on the local network, asked for when it is needed | done (5.1.10) |
+
+## New in 5.1.10: servers on your own network, on Android 17
+
+From Android 17 an app may connect to devices on the local network only with
+the permission `ACCESS_LOCAL_NETWORK` (Android's settings call it *Nearby
+devices*). SecretSpace up to 5.1.9 did not ask for it: on such a phone every
+contact with a server at home timed out.
+
+- **When it asks:** just before the first contact with a server on a local
+  address: signing in, making or putting an account on a server, recovery, or
+  the first sync or membership check after an unlock. First SecretSpace says why, then
+  Android asks. At most once each time the app starts, and not by itself again
+  once Android has your no.
+- **What counts as local:** the addresses the server's name resolves to:
+  `10.x`, `172.16-31.x`, `192.168.x`, `169.254.x`, `100.64-127.x`, IPv6
+  `fc00::/7` and `fe80::/10`, and any `.local` name. If the name does not
+  resolve it counts as local when you pressed something; after an unlock the
+  app then does not ask.
+- **Never asked:** on Android 16 and older, for an account on this phone only,
+  for a server with a public address, or from the autofill window.
+- **Refused, or taken back in the settings:** actions that need the server say
+  so at once, with **Open settings**. The vaults on the phone keep working.
+- **VPN and routed networks:** Android stops only what is on the network the
+  phone itself is in. Through a VPN or another router a private address can
+  work without the permission, so there the app still tries after a no.
+
+**Settings** also links to the [privacy policy](PRIVACY.md), and a device
+without a back camera is no longer left out by an app store.
 
 ## New in 5.1.9: nothing saved for https on an http page
 
@@ -650,7 +680,8 @@ screen uses a colour of its own.
   check when the app starts (off until you turn it on). The check is one
   request to GitHub for this app's releases. A newer version shows
   **Download**, which opens its APK (only a file of this app's own GitHub
-  releases) in your browser; you open the downloaded file to install it.
+  releases) in your browser; you open the downloaded file to install it. A
+  build from an app store has none of this: the store updates the app.
 - **Sort** the list by date or name (above the list), remembered. Search
   finds an entry by its name, username or address, as on the PC.
 - **All vaults** (the vault menu above the list): every vault's entries in
@@ -839,9 +870,16 @@ JDK 21, the Android SDK (platform 37.1) and Gradle (the wrapper fetches it):
 ```bash
 ./gradlew :core:test                                                    # sign-in tests skipped
 py -3 tools/lab_server.py ../SecretSpace-Client-Windows/sourceFiles -- ./gradlew :core:test
-./gradlew :app:assembleDebug                                            # the app
+./gradlew :app:assembleGithubDebug                                      # the app, as on the Releases page
+./gradlew :app:bundleStoreRelease                                       # the app for the app stores
 py -3 tools/make_vectors.py ../SecretSpace-Client-Windows/sourceFiles   # new test data
 ```
+
+Two builds of the same app, with the same id, version and signing key:
+`github` is the APK of the Releases page; `store` is for Google Play and the
+Samsung Galaxy Store and never asks GitHub for a newer version nor offers one,
+because the store updates the app. APKs are under
+`app/build/outputs/apk/<github or store>/`, bundles under `app/build/outputs/bundle/`.
 
 `env.sh` sets up the build environment used for development, kept apart from
 the rest of the PC (JDK, SDK, emulators). Releases are signed with the
