@@ -146,7 +146,7 @@ open class AccountServer(url: String, private val caFile: String = "", private v
     }
 
     private val tls: SSLContext? by lazy {
-        if (!this.url.startsWith("https://") || caFile.isEmpty()) return@lazy null
+        if (!this.url.startsWith("https://", ignoreCase = true) || caFile.isEmpty()) return@lazy null
         // A private server has a self-signed certificate: trust exactly that one.
         val certs = try {
             File(caFile).inputStream().use { CertificateFactory.getInstance("X.509").generateCertificates(it) }

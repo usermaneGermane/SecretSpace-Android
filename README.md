@@ -110,6 +110,39 @@ on your own network. The iPhone app is a separate project.
 | 30. Autofill on an `http://` page offers only entries saved for `http://`, as on the PC | done (5.1.9) |
 | 31. Android 17: the permission to reach a server on the local network, asked for when it is needed | done (5.1.10) |
 
+## New in 5.4.0: security fixes
+
+**Autofill believes only browsers it can check.** Android hands an autofill
+service whatever web site an app names, so any app could ask for the login of
+any site. Now a site counts only when a known browser names it, checked by its
+package name and its signing certificate together. The certificates come from
+Google Password Manager's
+[open list](https://www.gstatic.com/gpm-passkeys-privileged-apps/apps.json)
+and, for Fennec F-Droid, Cromite, IronFox and Iceraven, from
+[Bitwarden's](https://github.com/bitwarden/android) community list
+(`autofill/Browsers.kt`). Chrome, Firefox, Samsung Internet, Edge, Brave,
+Opera, Vivaldi, DuckDuckGo, Yandex, Vanadium and Chromium are among them.
+
+- **Any other app** gets what is saved for the app itself. If it named a site,
+  the window says so and why nothing is suggested for it; the search still
+  works, so a browser that is not on the list is not shut out.
+- **The window always names the app** that asks, and the site if it is known.
+- **The login fields' own page counts,** not the first one named on the screen.
+  Fields of different sites, or in a frame of another site, get nothing.
+- **On an `http://` page** the search does not fill a login saved for https
+  either; until now that was only a warning.
+
+**The master password again** before a plain-text export, before the
+Emergency Kit is saved and before a new recovery phrase, as on the PC.
+
+**Locking goes by the phone's running time,** not by the date: setting the
+clock back no longer keeps the app open or ends the wait after wrong
+passwords. A file picker or a permission question holds the lock off for three
+minutes at most (or for the time you set, if that is longer).
+
+**Keyboards** are asked not to learn from any field of the app and to suggest
+and correct nothing. It is a request: a keyboard can ignore it.
+
 ## New in 5.1.12: one vault no longer stops the others
 
 When one vault could not be synced, for example because the app does not
@@ -183,8 +216,8 @@ what is filled in, or change the page to collect it. Now:
 - **The port still does not count**, and which host belongs to which entry is
   as in [5.1.8](#new-in-518-sealed-names-and-a-stricter-autofill).
 - **The window says it:** on such a page it shows *This page is not encrypted
-  (http). Logins saved for https are not offered here.* The search in it still
-  finds every entry: what you look for and tap yourself is filled.
+  (http). Logins saved for https are not filled here, not from the search
+  either.* *(Until 5.4.0 the search filled them.)*
 
 **What the phone cannot know.** Android does not always say if a page is
 encrypted. SecretSpace then never takes it for https: the host alone decides,
@@ -203,8 +236,8 @@ Browsers built on a recent Chromium do not ask an autofill service at all on
 an `http://` page, `http://localhost` excepted (seen with WebView 145). There
 "Fill from SecretSpace" does not come up; copy the login from the app.
 
-Also not known, on any version: whether the app that names a page is an honest
-browser (Android passes on what the app says), whether an https page's
+Whether the app that names a page is a browser is checked from 5.4.0 on
+([above](#new-in-540-security-fixes)). Not known, on any version: whether an https page's
 certificate was accepted after a warning, and, for a login form of an app,
 how the app sends the password on. A login field in a frame of its own counts
 too: if the page or one of its login fields is `http://`, the form is.
@@ -393,8 +426,9 @@ after your fingerprint, face or PIN, and that key never leaves the phone's
 secure hardware.
 
 Locking keeps it. It is deleted when the feature is turned off, the account
-is removed from the phone, a fingerprint is added or the screen lock is
-reset (Android then invalidates the key), or when it turns out to hold an
+is removed from the phone, the phone's screen lock is removed (Android then
+invalidates the key; on Android 8 to 10 also when a fingerprint is added), or
+when it turns out to hold an
 old master password (changed on another device and synced): then the app
 says *The master password was changed. Enter the new one.*, and unlocking
 with the new one seals that, so the fingerprint works again. Changing the
@@ -633,10 +667,13 @@ screen uses a colour of its own.
   master password is kept sealed to a key in the phone's secure hardware that
   works only after the phone has checked you (the sealed copy in the app's
   no-backup folder, for this phone only).
-  Adding a fingerprint to the phone turns it off again. Off until you turn
-  it on.
+  From Android 11 on, where the PIN works too, a fingerprint added to the
+  phone later opens SecretSpace as well: Android ties the key to the screen
+  lock, and whoever can add a fingerprint knows the PIN. On Android 8 to 10
+  adding one turns this off again. Off until you turn it on.
 - **Autofill** (Settings → Security → Autofill): in other apps and browsers
   that use Android's autofill, a login form offers "Fill from SecretSpace".
+  A web site is believed only from a browser the app can check *(5.4.0)*.
   Nothing leaves the vault until you tap it, unlock and pick the entry: the
   entries whose address is that site, or a site above it *(5.1.8)*, come first (on an `http://` page only those saved
   for `http://` *(5.1.9)*; an app is matched by
@@ -689,7 +726,8 @@ screen uses a colour of its own.
   with notes and 2FA secrets. It says how many are new, skips duplicates,
   and names what the file holds that SecretSpace cannot store (custom
   fields, cards, attachments) before anything is added.
-- **Export** (menu → Export “…”), after a warning: CSV for another
+- **Export** (menu → Export “…”), after a warning and with the master password
+  *(5.4.0)*: CSV for another
   password manager (archived entries left out) or JSON with everything,
   byte for byte the files the PC writes.
 - An **address** is checked as on the PC (http and https; a bare

@@ -275,6 +275,16 @@ class OpenAccount(val account: Account) {
         rows.size
     }
 
+    /**
+     * A whole vault in plain text (JSON with the archive, or CSV without), and
+     * how many entries: only with the master password typed again.
+     */
+    fun exportText(vaultId: String, json: Boolean, proof: MasterProof): Pair<String, Int> {
+        require(proof.account === account) { "That is another account." }
+        val vault = data[vaultId] ?: throw NoSuchElementException("That vault is not open.")
+        return if (json) Importers.exportJson(vault) else Importers.exportCsv(vault)
+    }
+
     // ------------------------------------------------------------------ activity (the PC's Activity window)
     /**
      * One line of Activity. ``state``: Changelog.OK / BAD / UNKNOWN (Ed25519,

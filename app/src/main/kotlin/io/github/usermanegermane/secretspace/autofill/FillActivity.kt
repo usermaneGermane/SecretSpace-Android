@@ -80,12 +80,36 @@ class FillActivity : FragmentActivity() {
         const val EXTRA_DOMAIN = "web_domain"
         const val EXTRA_SCHEME = "web_scheme"
         const val EXTRA_PACKAGE = "package"
+        const val EXTRA_CLAIMED = "claimed_domain"
+        const val EXTRA_MIXED = "mixed_domains"
+        const val EXTRA_FAKE = "fake_browser"
+
+        /** Who asks, always with the app's name: "Chrome · bank.example", "Shop (com.shop.app)". */
+        fun asker(appName: String, app: String, domain: String?): String = when {
+            !domain.isNullOrEmpty() -> "$appName · $domain"
+            appName == app || app.isEmpty() -> appName
+            else -> "$appName ($app)"
+        }
+
+        /** Why nothing is suggested for the site an app names; null: it named none. */
+        fun trustNote(appName: String, claimed: String?, fake: Boolean): String? = when {
+            fake -> "“$appName” has the name of a known browser but not its maker's signature: it may be a fake. " +
+                "Nothing is suggested" + (if (claimed.isNullOrEmpty()) "." else " for $claimed.") + " Do not fill a login here."
+            claimed.isNullOrEmpty() -> null
+            else -> "“$appName” says it shows $claimed. SecretSpace cannot check that, because it does not know this " +
+                "app as a browser, so it suggests no logins for that site. Search for one only if you trust this app."
+        }
+
+        /** The login fields are not all this page's own (FormPage.Result.Mixed). */
+        fun mixedNote(page: String, other: String): String = "The login fields here belong to different sites: $page and " +
+            "$other. A page can hide another site's fields this way, so nothing is filled. If you know both, copy the " +
+            "login from SecretSpace."
 
         /** What the user should know about the page before a password goes there; null: nothing (https, or an app). */
         fun pageNote(domain: String?, scheme: String?): String? = when {
             domain.isNullOrEmpty() || scheme == "https" -> null
             scheme == null -> "Android does not say if this page is encrypted. In a browser, look at the address bar before you fill."
-            else -> "This page is not encrypted ($scheme). Logins saved for https are not offered here."
+            else -> "This page is not encrypted ($scheme). Logins saved for https are not filled here, not from the search either."
         }
     }
 
@@ -103,6 +127,10 @@ class FillActivity : FragmentActivity() {
         val domain = intent.getStringExtra(EXTRA_DOMAIN)
         val scheme = intent.getStringExtra(EXTRA_SCHEME)
         val app = intent.getStringExtra(EXTRA_PACKAGE).orEmpty()
+        val appName = Browsers.nameOf(this, app)
+        val mixed = intent.getStringArrayExtra(EXTRA_MIXED)
+        val fake = intent.getBooleanExtra(EXTRA_FAKE, false)
+        val trust = trustNote(appName, intent.getStringExtra(EXTRA_CLAIMED), fake)
         setResult(Activity.RESULT_CANCELED)
         setContent {
             SecretSpaceTheme {
@@ -113,7 +141,7 @@ class FillActivity : FragmentActivity() {
                             Spacer(Modifier.width(Sp.s))
                             Column {
                                 Text("Fill from SecretSpace", style = Type.heading, color = Look.c.text)
-                                Muted(domain ?: app, style = Type.caption)
+                                Muted(asker(appName, app, domain), style = Type.caption)
                             }
                         }
                         Gap(Sp.l)
@@ -126,7 +154,16 @@ class FillActivity : FragmentActivity() {
                             Text(it, style = Type.small, color = if (scheme == null) Look.c.muted else Look.c.warn)
                             Gap(Sp.s)
                         }
-                        if (state.open == null) Unlock() else Pick(domain, scheme, app) { entry -> fill(entry, userId, passId) }
+                        trust?.let {
+                            Text(it, style = Type.small, color = if (fake) Look.c.danger else Look.c.warn)
+                            Gap(Sp.s)
+                        }
+                        if (mixed != null) {
+                            Text(mixedNote(mixed[0], mixed[1]), style = Type.small, color = Look.c.warn)
+                            Gap(Sp.l)
+                            QuietButton("Close", { finish() }, Modifier.fillMaxWidth())
+                        } else if (state.open == null) Unlock()
+                        else Pick(domain, scheme, app) { entry -> if (Matching.mayPick(entry, scheme)) fill(entry, userId, passId) }
                         state.message?.let { Gap(Sp.s); Text(it, style = Type.small, color = Look.c.danger) }
                     }
                 }
@@ -205,11 +242,15 @@ class FillActivity : FragmentActivity() {
         var query by remember { mutableStateOf("") }
         val all = open.vaults().flatMap { v -> open.entries(v.id).map { v.name to it } }
         val suggested = all.filter { Matching.matches(it.second, domain, scheme, app) }
-        val shown = if (query.isBlank()) suggested else all.filter { (_, e) ->
+        val found = if (query.isBlank()) suggested else all.filter { (_, e) ->
             listOf("site", "username", "url").any { Py.text(e, it).contains(query.trim(), ignoreCase = true) }
         }
+        // Not a login saved for https on a page that is not encrypted, however it was found.
+        val shown = found.filter { Matching.mayPick(it.second, scheme) }
         Field("Search all entries", query, { query = it }, showLabel = false)
-        if (shown.isEmpty()) Muted(if (query.isBlank()) "Nothing saved for this ${if (domain != null) "site" else "app"} " +
+        if (shown.size < found.size) Text("Left out: logins saved for https, as this page is not encrypted.",
+            style = Type.small, color = Look.c.warn, modifier = Modifier.padding(vertical = Sp.s))
+        else if (shown.isEmpty()) Muted(if (query.isBlank()) "Nothing saved for this ${if (domain != null) "site" else "app"} " +
             "yet: search for the entry." else "No entry matches.", Modifier.padding(vertical = Sp.s), Type.body)
         val several = all.map { it.first }.distinct().size > 1
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(Sp.s)) {

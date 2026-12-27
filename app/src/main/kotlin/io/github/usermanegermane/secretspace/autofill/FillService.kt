@@ -12,6 +12,7 @@ import android.service.autofill.SaveCallback
 import android.service.autofill.SaveRequest
 import android.widget.RemoteViews
 import io.github.usermanegermane.secretspace.R
+import secretspace.core.FormPage
 
 /**
  * SecretSpace as the phone's autofill service. On a login form it offers
@@ -25,11 +26,16 @@ class FillService : AutofillService() {
         val fields = Fields.of(structure)
         if (!fields.isLogin || fields.packageName == packageName) return callback.onSuccess(null)
 
+        val trust = Browsers.trust(this, fields.packageName)
+        val page = fields.page(trust == AppTrust.BROWSER)
         val intent = Intent(this, FillActivity::class.java)
             .putExtra(FillActivity.EXTRA_USERNAME, fields.username)
             .putExtra(FillActivity.EXTRA_PASSWORD, fields.password)
-            .putExtra(FillActivity.EXTRA_DOMAIN, fields.webDomain)
-            .putExtra(FillActivity.EXTRA_SCHEME, fields.webScheme)
+            .putExtra(FillActivity.EXTRA_DOMAIN, (page as? FormPage.Result.Page)?.domain)
+            .putExtra(FillActivity.EXTRA_SCHEME, (page as? FormPage.Result.Page)?.scheme)
+            .putExtra(FillActivity.EXTRA_CLAIMED, (page as? FormPage.Result.App)?.claimed)
+            .putExtra(FillActivity.EXTRA_MIXED, (page as? FormPage.Result.Mixed)?.let { arrayOf(it.page, it.other) })
+            .putExtra(FillActivity.EXTRA_FAKE, trust == AppTrust.FAKE)
             .putExtra(FillActivity.EXTRA_PACKAGE, fields.packageName)
         // Mutable: Android adds the form's structure to it when the user taps the line.
         val sender = PendingIntent.getActivity(this, request.id, intent,

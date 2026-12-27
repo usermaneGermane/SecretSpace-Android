@@ -228,7 +228,7 @@ fun Field(label: String, value: String, onChange: (String) -> Unit, modifier: Mo
     var shown by remember { mutableStateOf(false) }
     Column(modifier.fillMaxWidth().padding(vertical = Sp.s - 2.dp)) {
         if (showLabel) Text(label, style = Type.smallBold, color = Look.c.muted, modifier = Modifier.padding(bottom = 6.dp))
-        OutlinedTextField(
+        PrivateKeyboard { OutlinedTextField(
             value = value, onValueChange = onChange, singleLine = singleLine, enabled = enabled,
             // The caption is the field's name for TalkBack too.
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = label }, shape = Radius.inner, isError = error,
@@ -236,7 +236,7 @@ fun Field(label: String, value: String, onChange: (String) -> Unit, modifier: Mo
             placeholder = (placeholder ?: if (showLabel) null else label)?.let { { Text(it, style = Type.lead, color = Look.c.muted) } },
             visualTransformation = if (secret && !shown) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else keyboard,
-                autoCorrectEnabled = !secret && keyboard == KeyboardType.Text),
+                autoCorrectEnabled = false),
             trailingIcon = if (secret) ({
                 TextButton(onClick = {
                     if (shown || onShow == null) shown = !shown else onShow { shown = true }
@@ -251,7 +251,7 @@ fun Field(label: String, value: String, onChange: (String) -> Unit, modifier: Mo
                 disabledBorderColor = Look.c.border, errorBorderColor = Look.c.danger,
                 focusedTextColor = Look.c.text, unfocusedTextColor = Look.c.text, cursorColor = Look.c.green,
             ),
-        )
+        ) }
         if (supporting != null) Text(supporting, style = Type.caption, color = if (error) Look.c.danger else Look.c.muted,
             modifier = Modifier.padding(top = Sp.xs))
     }

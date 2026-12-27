@@ -397,6 +397,9 @@ fun String.fromHex(): ByteArray {
     return chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 }
 
+/** The master password of ``account`` was typed and was right: only [Account.prove] makes one. */
+class MasterProof internal constructor(val account: Account)
+
 /** An unlocked account: its keys in memory, its files on disk (accounts.Account). */
 class Account internal constructor(
     val store: AccountStore,
@@ -431,7 +434,8 @@ class Account internal constructor(
 
     val fingerprint: String get() = ac.ownFingerprint(keyset)
     val signingKey: String get() = ac.b64(ac.signingKeyOf(keyset))
-    val secretKeyText: String get() = ac.formatSecretKey(secret)
+    /** Not for the app: [emergencyKit] asks for the master password. */
+    internal val secretKeyText: String get() = ac.formatSecretKey(secret)
 
     private val namesKey = SealedInfo.key(keyset)
 
@@ -748,6 +752,21 @@ class Account internal constructor(
         store.writeSecretRecord(username, record)       // only the record: the names stay as they are, damaged ones too
         info = info.with("secret_key" to record)
         loginKey = login
+    }
+
+    /**
+     * The master password typed again, for what gives the account away: a
+     * plain-text export, the Emergency Kit, a new recovery phrase (5.4.0).
+     */
+    fun prove(password: String): MasterProof {
+        if (!checkPassword(password)) throw IllegalArgumentException("That is not the master password.")
+        return MasterProof(this)
+    }
+
+    /** The Emergency Kit again, with the server it is on. */
+    fun emergencyKit(proof: MasterProof): String {
+        require(proof.account === this) { "That is another account." }
+        return kitText(username, secretKeyText, server?.text("url"))
     }
 
     fun checkPassword(password: String): Boolean = try {

@@ -5,21 +5,23 @@ import android.os.Build
 import android.text.InputType
 import android.view.View
 import android.view.autofill.AutofillId
-import secretspace.core.Matching
+import secretspace.core.FormPage
 import java.util.Locale
 
 /**
  * The login fields of a screen another app shows, from what Android tells
  * an autofill service about it: the app's own hints first, then the kind
- * of text a field takes, then the words its id and hint use. Also the web
- * site the page is from (browsers say), or else the app's package.
+ * of text a field takes, then the words its id and hint use. Also which web
+ * site they are on ([FormPage]): for each field the pages and frames around it.
  *
- * ``webScheme`` is the page's http or https ([Matching.pageScheme]), null
- * when it is not known: Android 8 has no way to say it, and a browser may
- * leave it out.
+ * A page's scheme is null when it is not known: Android 8 has no way to say
+ * it, and a browser may leave it out.
  */
-class Fields(val username: AutofillId?, val password: AutofillId?, val webDomain: String?, val webScheme: String?,
-             val packageName: String) {
+class Fields(val username: AutofillId?, val password: AutofillId?, private val around: List<List<FormPage.Site>>,
+             private val everywhere: List<FormPage.Site>, val packageName: String) {
+    /** The site the login goes to; ``browser``: the app was checked to be one ([Browsers]). */
+    fun page(browser: Boolean): FormPage.Result = FormPage.of(around, everywhere, browser)
+
     val ids: List<AutofillId> get() = listOfNotNull(username, password)
     val isLogin: Boolean get() = password != null || username != null
 
@@ -30,23 +32,25 @@ class Fields(val username: AutofillId?, val password: AutofillId?, val webDomain
 
         fun of(structure: AssistStructure): Fields {
             val nodes = mutableListOf<AssistStructure.ViewNode>()
-            var page: AssistStructure.ViewNode? = null
-            fun walk(node: AssistStructure.ViewNode) {
-                if (page == null && !node.webDomain.isNullOrEmpty()) page = node
+            val sites = java.util.IdentityHashMap<AssistStructure.ViewNode, List<FormPage.Site>>()
+            fun walk(node: AssistStructure.ViewNode, outside: List<FormPage.Site>) {
+                val domain = node.webDomain
+                val here = if (domain.isNullOrEmpty()) outside else outside + FormPage.Site(domain, schemeOf(node))
+                sites[node] = here
                 nodes += node
-                for (i in 0 until node.childCount) walk(node.getChildAt(i))
+                for (i in 0 until node.childCount) walk(node.getChildAt(i), here)
             }
-            for (i in 0 until structure.windowNodeCount) walk(structure.getWindowNodeAt(i).rootViewNode)
+            for (i in 0 until structure.windowNodeCount) walk(structure.getWindowNodeAt(i).rootViewNode, emptyList())
             val editable = nodes.filter { it.autofillId != null && it.autofillType == View.AUTOFILL_TYPE_TEXT }
             val password = editable.firstOrNull { isPassword(it) }
             val beforePassword = if (password == null) editable else editable.subList(0, editable.indexOf(password))
             val username = editable.firstOrNull { it !== password && hinted(it, View.AUTOFILL_HINT_USERNAME, View.AUTOFILL_HINT_EMAIL_ADDRESS) }
                 ?: beforePassword.lastOrNull { it !== password && !isPassword(it) && words(it, USER_WORDS) }
                 ?: if (password != null) beforePassword.lastOrNull { !isPassword(it) && !words(it, NOT_LOGIN) } else null
-            // A field that names no page of its own is on the form's.
-            val web = listOfNotNull(page, username, password).filter { !it.webDomain.isNullOrEmpty() }
-            return Fields(username?.autofillId, password?.autofillId, page?.webDomain?.lowercase(Locale.ROOT),
-                Matching.pageScheme(web.map { schemeOf(it) }), structure.activityComponent?.packageName ?: "")
+            // (Android itself makes sure the component is the app's own.)
+            return Fields(username?.autofillId, password?.autofillId, listOfNotNull(password, username).map { sites.getValue(it) },
+                nodes.filter { !it.webDomain.isNullOrEmpty() }.map { FormPage.Site(it.webDomain!!, schemeOf(it)) },
+                structure.activityComponent?.packageName ?: "")
         }
 
         private fun schemeOf(node: AssistStructure.ViewNode): String? =

@@ -18,6 +18,7 @@ import io.github.usermanegermane.secretspace.AppState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import secretspace.core.Importers
+import secretspace.core.MasterProof
 import secretspace.core.OpenAccount
 
 private const val MAX_IMPORT_BYTES = 20 * 1024 * 1024
@@ -91,7 +92,8 @@ fun ImportFlow(state: AppState, vaultId: String, vaultName: String, done: () -> 
 }
 
 /**
- * Export a vault in plain text (the PC's Export unencrypted): warned first;
+ * Export a vault in plain text (the PC's Export unencrypted): warned first,
+ * then the master password (5.4.0);
  * CSV leaves the archive out (for another password manager), JSON keeps it.
  */
 @Composable
@@ -99,13 +101,17 @@ fun ExportFlow(state: AppState, vaultId: String, vaultName: String, done: () -> 
     val context = LocalContext.current
     val open = state.open ?: return
     val base = "${open.account.username}-passwords"
+    var asking by remember { mutableStateOf<Boolean?>(null) }           // JSON or not
+    var proof by remember { mutableStateOf<MasterProof?>(null) }
     fun write(uri: Uri?, json: Boolean) {
         state.away = false
-        if (uri == null) return done()
+        val proven = proof
+        proof = null
         done()
+        if (uri == null || proven == null) return
+        if (state.open !== open) return state.say("SecretSpace was locked meanwhile: nothing was exported.")
         state.run("Exporting…") {
-            val data = open.data[vaultId] ?: return@run
-            val (text, count) = if (json) Importers.exportJson(data) else Importers.exportCsv(data)
+            val (text, count) = open.exportText(vaultId, json, proven)
             withContext(Dispatchers.IO) {
                 context.contentResolver.openOutputStream(uri, "wt").use { out ->
                     requireNotNull(out) { "That file cannot be written." }
@@ -117,6 +123,14 @@ fun ExportFlow(state: AppState, vaultId: String, vaultName: String, done: () -> 
     }
     val csv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { write(it, false) }
     val json = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { write(it, true) }
+    asking?.let { asJson ->
+        return MasterPasswordDialog(state, "Export “$vaultName” unencrypted", "Enter your master password to write every " +
+            "password of this vault to a file in plain text.", "Export", { asking = null }) {
+            proof = it
+            state.away = true
+            if (asJson) json.launch("$base.json") else csv.launch("$base.csv")
+        }
+    }
     AlertDialog(
         onDismissRequest = done, containerColor = Look.c.card, shape = Radius.dialog,
         title = { Text("Export “$vaultName” unencrypted", style = Type.heading) },
@@ -129,9 +143,9 @@ fun ExportFlow(state: AppState, vaultId: String, vaultName: String, done: () -> 
             Muted("CSV: for another password manager or a browser; archived entries are left out. JSON: everything, " +
                 "the archive included.", style = Type.caption)
         } },
-        confirmButton = { DangerButton("Export CSV", { state.away = true; csv.launch("$base.csv") }) },
+        confirmButton = { DangerButton("Export CSV", { asking = false }, enabled = state.busy == null) },
         dismissButton = { Column {
-            QuietButton("Export JSON", { state.away = true; json.launch("$base.json") }, danger = true)
+            QuietButton("Export JSON", { asking = true }, enabled = state.busy == null, danger = true)
             Gap(Sp.xs)
             QuietButton("Cancel", done)
         } },

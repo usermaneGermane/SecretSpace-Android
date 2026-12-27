@@ -20,6 +20,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import io.github.usermanegermane.secretspace.AppState
 import io.github.usermanegermane.secretspace.Clipboard
 import io.github.usermanegermane.secretspace.Screen
+import secretspace.core.MasterProof
 import secretspace.core.kitText
 import secretspace.core.Passwords
 import secretspace.core.Disk.text
@@ -29,10 +30,16 @@ import secretspace.core.Disk.text
 fun PasswordSettings(state: AppState) {
     val open = state.open ?: return
     var changing by remember { mutableStateOf(false) }
+    var kitProof by remember { mutableStateOf<MasterProof?>(null) }
+    var asking by remember { mutableStateOf<String?>(null) }
     val kit = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) {
         state.away = false
-        if (it != null) state.saveText(it, kitText(open.account.username, open.account.secretKeyText,
-            open.account.server?.text("url")), "Emergency Kit saved — print it or keep it offline")
+        val proof = kitProof
+        kitProof = null
+        if (it == null || proof == null) return@rememberLauncherForActivityResult
+        if (state.open !== open) return@rememberLauncherForActivityResult state.say("SecretSpace was locked meanwhile: " +
+            "the kit was not saved.")
+        state.saveText(it, open.account.emergencyKit(proof), "Emergency Kit saved — print it or keep it offline")
     }
     Card {
         SectionLabel("Master password")
@@ -46,18 +53,25 @@ fun PasswordSettings(state: AppState) {
         Muted("Your Secret Key again — with the master password it opens this account on another device.",
             style = Type.caption)
         Gap(Sp.s)
-        QuietButton("Save kit…", {
-            state.away = true
-            kit.launch("SecretSpace Emergency Kit - ${open.account.username}.txt")
-        })
+        QuietButton("Save kit…", { asking = "kit" }, enabled = state.busy == null)
         Rule()
         SectionLabel("Recovery phrase")
         Muted("12 words that open the account if the master password is forgotten. Lost them, or someone saw " +
             "them? Make new ones: the old words then open nothing.", style = Type.caption)
         Gap(Sp.s)
-        QuietButton("New phrase…", { state.startNewPhrase() }, enabled = state.busy == null)
+        QuietButton("New phrase…", { asking = "phrase" }, enabled = state.busy == null)
     }
     if (changing) ChangePasswordDialog(state) { changing = false }
+    when (asking) {
+        "kit" -> MasterPasswordDialog(state, "Save Emergency Kit", "Enter your master password. The kit holds your " +
+            "Secret Key.", "Save kit", { asking = null }) { proof ->
+            kitProof = proof
+            state.away = true
+            kit.launch("SecretSpace Emergency Kit - ${open.account.username}.txt")
+        }
+        "phrase" -> MasterPasswordDialog(state, "New recovery phrase", "Enter your master password. Whoever has the " +
+            "new words can open this account.", "Show new phrase", { asking = null }) { proof -> state.startNewPhrase(proof) }
+    }
 }
 
 @Composable

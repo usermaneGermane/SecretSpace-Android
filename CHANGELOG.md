@@ -2,6 +2,16 @@
 
 Every released version of SecretSpace-Android, newest first. Built from the [GitHub releases](https://github.com/usermaneGermane/SecretSpace-Android/releases). Download, install and checksum notes are left out: they are on each release page. Pre-releases (test versions) are marked.
 
+## 5.4.0 - not released yet
+
+**SecretSpace for Android 5.4.0:** security fixes.
+
+- **Autofill:** a web site is believed only from a known browser, checked by its signing certificate. The window always names the app that asks. Login fields of different sites, or in a frame of another site, get nothing. On an http page the search no longer fills a login saved for https.
+- **Master password again** before a plain-text export, the Emergency Kit and a new recovery phrase.
+- **Lock and wrong-password delay** go by the phone's running time, not by the date. A file picker holds the lock off for three minutes at most.
+- **Keyboards** are asked not to learn from any field and to suggest nothing.
+- **Corrected in the README:** from Android 11 on, a fingerprint added to the phone later opens SecretSpace too.
+
 ## [5.1.12](https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v5.1.12) - 2026-12-27
 
 **SecretSpace for Android 5.1.12:** one vault that cannot be synced no longer stops the others.
