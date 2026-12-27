@@ -79,7 +79,7 @@ fun VaultScreen(state: AppState) {
                         CircularProgressIndicator(Modifier.size(12.dp), color = Look.c.green, strokeWidth = 2.dp)
                         Spacer(Modifier.width(Sp.xs))
                     }
-                    Text(state.busy ?: if (open.account.server != null) "Synced with your server" else "On this phone only",
+                    Text(state.busy ?: state.whereText,
                         style = Type.caption, color = Look.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }

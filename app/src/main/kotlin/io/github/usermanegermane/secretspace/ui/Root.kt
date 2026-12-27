@@ -68,6 +68,7 @@ fun Root(state: AppState) {
         }
     }
     state.question?.let { ConflictDialog(state, it) }
+    state.serverAway?.let { ServerAwayDialog(state, it) }
     LocalAccessDialogs(state.local)
     if (state.local.prompt != null || state.local.refused) Unit         // one dialog at a time
     else if (state.namesNotice && state.busy == null) NamesDamagedNotice(state)

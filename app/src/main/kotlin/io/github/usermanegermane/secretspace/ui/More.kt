@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import io.github.usermanegermane.secretspace.AppState
 import secretspace.core.AccountSync
+import secretspace.core.ServerUnreachable
 import io.github.usermanegermane.secretspace.Prefs
 import io.github.usermanegermane.secretspace.Biometric
 import io.github.usermanegermane.secretspace.Question
@@ -113,7 +114,7 @@ fun SettingsScreen(state: AppState) {
                     Spacer(Modifier.width(Sp.m))
                     Column {
                         Text(account.username, style = Type.leadBold, color = Look.c.text)
-                        Muted(if (account.server != null) "Synced with your server" else "On this phone only", style = Type.caption)
+                        Muted(state.whereText, style = Type.caption)
                     }
                 }
                 Rule()
@@ -170,9 +171,28 @@ fun SettingsScreen(state: AppState) {
             state.lock()
             state.store.deleteAccount(name)
             Prefs.phoneLockNoticeForget(context, name)
+            Prefs.setLastSynced(context, name, null)
             state.home()
         }) },
         dismissButton = { QuietButton("Cancel", { removing = false }) },
+    )
+}
+
+/** Sync was pressed and the server does not answer: what that means, and Try again. */
+@Composable
+fun ServerAwayDialog(state: AppState, away: ServerUnreachable) {
+    AlertDialog(
+        onDismissRequest = { state.serverAway = null }, containerColor = Look.c.card, shape = Radius.dialog,
+        title = { Text("Your server can't be reached", style = Type.heading) },
+        text = { Column {
+            Text("Your vaults are on this phone and work as usual. Your changes go to the server the next time you " +
+                "sync.\n\nMost often the phone is not on the server's network or VPN, or the server is off.",
+                style = Type.body, color = Look.c.muted)
+            Gap()
+            Muted(away.url + "\n" + away.detail, style = Type.caption)
+        } },
+        confirmButton = { MainButton("Try again", { state.serverAway = null; state.sync() }) },
+        dismissButton = { QuietButton("Close", { state.serverAway = null }) },
     )
 }
 

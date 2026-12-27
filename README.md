@@ -118,6 +118,11 @@ work; Import and Export wait, Members and the Server log load when the sync
 is done. A sync that ends after the app was locked shows nothing over the
 lock screen.
 
+The line under the account's name says when the last sync went through
+(*Synced 14:05*), and *Offline* while the server does not answer. Pressing
+Sync then says what that means, with *Try again*; an unlock away from home
+shows no message.
+
 ## New in 5.1.10: servers on your own network, on Android 17
 
 From Android 17 an app may connect to devices on the local network only with
