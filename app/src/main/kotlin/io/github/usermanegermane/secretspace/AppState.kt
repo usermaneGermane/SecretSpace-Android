@@ -127,9 +127,15 @@ class AppState(private val context: Context) {
         message = text
     }
 
-    /** Run ``work`` off the main thread with a line saying what is happening; errors become the message. */
+    /**
+     * Run ``work`` off the main thread with a line saying what is happening; errors become the message.
+     * One thing at a time: with the account open, what is asked for meanwhile is refused in words.
+     */
     fun run(what: String, work: suspend () -> Unit) {
-        if (busy != null) return
+        busy?.let {
+            if (open != null) say(stillRunning(it))
+            return
+        }
         busy = what
         scope.launch {
             try {
@@ -409,7 +415,8 @@ class AppState(private val context: Context) {
                 }
                 val waiting = report.leftForLater
                 val listed = vaultListLines(report)
-                if (waiting.isNotEmpty()) say("Synced. Changes on both sides wait in " + waiting.joinToString(", ") +
+                if (open !== account) Unit                 // locked meanwhile: the lock screen names no vault
+                else if (waiting.isNotEmpty()) say("Synced. Changes on both sides wait in " + waiting.joinToString(", ") +
                     ": press Sync to decide.")
                 else if (listed.isNotEmpty()) say(listed.joinToString("\n"))
             } catch (e: LocalNetworkRefused) {
@@ -543,7 +550,10 @@ class AppState(private val context: Context) {
         val account = open ?: return
         if (account.account.server == null) return say("This account is not on a server.")
         if (checking) return say("A sync is already running")
-        run("Syncing…") { say(syncNow(account)) }
+        run("Syncing…") {
+            val text = syncNow(account)
+            if (open === account) say(text)                // not over the lock screen
+        }
     }
 
     /** One Sync of every vault; what it did, in lines. Conflicts are asked in [question]. */
@@ -551,7 +561,10 @@ class AppState(private val context: Context) {
         val report = withContext(Dispatchers.IO) {
             account.sync { name, result ->
                 val asked = Question(name, result, CompletableDeferred())
-                runBlocking(Dispatchers.Main) { question = asked }
+                runBlocking(Dispatchers.Main) {
+                    // Locked while the sync ran: left for the next Sync, nothing is shown over the lock screen.
+                    if (open === account) question = asked else asked.answer.complete(null)
+                }
                 try {
                     runBlocking { asked.answer.await() }
                 } finally {
@@ -644,6 +657,8 @@ class AppState(private val context: Context) {
     }
 
     companion object {
+        fun stillRunning(busy: String) = "“$busy” is still running. Try again when it is done."
+
         /** state.vaultId for "All vaults". */
         const val ALL = "*all*"
         const val DROP_NEW_ACCOUNT_MS = 10 * 60_000L

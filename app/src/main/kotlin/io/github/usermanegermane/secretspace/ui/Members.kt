@@ -85,7 +85,11 @@ fun MembersScreen(state: AppState, vaultId: String) {
         members = withContext(Dispatchers.IO) { work(); open.members(vaultId) }
     }
 
-    LaunchedEffect(vaultId) { reload() }
+    // Once, and after a sync that still runs.
+    var asked by remember(vaultId) { mutableStateOf(false) }
+    LaunchedEffect(vaultId, state.busy == null) {
+        if (!asked && state.busy == null) { asked = true; reload() }
+    }
     Page("Members of “$name”", { state.screen = Screen.Vaults }) {
         Body {
             Muted(if (owner) "Everyone here can open this vault. Owners manage the members; editors change " +

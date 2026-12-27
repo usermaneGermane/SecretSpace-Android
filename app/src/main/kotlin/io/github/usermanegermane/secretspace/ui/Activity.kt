@@ -84,7 +84,11 @@ fun ServerLogScreen(state: AppState, vaultId: String) {
     val open = state.open ?: return
     val name = open.account.vaultFile(vaultId).name
     var lines by remember(vaultId) { mutableStateOf<List<Pair<String, String>>?>(null) }
-    LaunchedEffect(vaultId) {
+    // Once, and after a sync that still runs.
+    var asked by remember(vaultId) { mutableStateOf(false) }
+    LaunchedEffect(vaultId, state.busy == null) {
+        if (asked || state.busy != null) return@LaunchedEffect
+        asked = true
         state.run("Asking the server…") { lines = withContext(Dispatchers.IO) { open.serverLog(vaultId) } }
     }
     Page("Server log of “$name”", { state.screen = Screen.Activity(vaultId) }) {
