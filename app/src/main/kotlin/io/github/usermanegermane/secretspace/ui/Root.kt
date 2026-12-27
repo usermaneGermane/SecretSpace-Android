@@ -71,6 +71,7 @@ fun Root(state: AppState) {
     state.serverAway?.let { ServerAwayDialog(state, it) }
     LocalAccessDialogs(state.local)
     if (state.local.prompt != null || state.local.refused) Unit         // one dialog at a time
+    else if (state.syncTrouble != null) SyncTroubleDialog(state, state.syncTrouble!!)
     else if (state.namesNotice && state.busy == null) NamesDamagedNotice(state)
     else if (state.phoneLockNotice && state.question == null && state.busy == null) PhoneLockNotice(state)
     Scaffold(containerColor = Look.c.bg, snackbarHost = {

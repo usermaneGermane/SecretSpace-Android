@@ -442,6 +442,8 @@ class OpenAccount(val account: Account) {
         var vaultList: AccountSync.VaultChanges? = null
         /** The vaults that got a new, post-quantum key by themselves (owner decision U). */
         val upgraded = mutableListOf<String>()
+        /** The vaults this sync left alone because of an error of their own; the others were synced. */
+        val failed = mutableListOf<AccountSync.FailedVault>()
     }
 
     /**
@@ -449,7 +451,10 @@ class OpenAccount(val account: Account) {
      * make the list of vaults the same here and there, then sync each vault.
      * When one has conflicts, ``decide(vault name, result)`` is asked for a
      * choice per conflict id (Merge.KEEP_*), or null to leave that vault for
-     * the next Sync. Runs on a worker thread; ``decide`` may wait for the user.
+     * the next Sync. A vault with an error of its own goes into
+     * [SyncReport.failed] and the others go on; no answer from the server or
+     * a refused login ends the sync.
+     * Runs on a worker thread; ``decide`` may wait for the user.
      */
     fun sync(server: AccountServer? = null, decide: (String, Merge.Result) -> Map<String, String>?): SyncReport {
         // One login and one server object (its HTTP client keeps connections
@@ -458,14 +463,18 @@ class OpenAccount(val account: Account) {
         val report = SyncReport()
         val server = AccountSync.loggedIn(account, server)
         try {
-            report.vaultList = AccountSync.reconcileVaults(account, server)
-            val queue = AccountSync.syncableVaults(account, server).toMutableList()
+            val changes = AccountSync.reconcileVaults(account, server, keepGoing = true)
+            report.vaultList = changes
+            report.failed += changes.failed
+            // A vault that failed is left alone to the end of this sync: nothing is sent under a key not trusted.
+            fun syncable() = AccountSync.syncableVaults(account, server).filter { id -> report.failed.none { it.id == id } }
+            val queue = syncable().toMutableList()
             load()
             var movesDone = false
             while (true) {
                 if (queue.isEmpty() && !movesDone) {
                     movesDone = true
-                    queue += finishMoves().filter { it in AccountSync.syncableVaults(account, server) }
+                    queue += finishMoves().filter { it in syncable() }
                 }
                 val id = queue.removeFirstOrNull() ?: break
                 syncOne(server, id, decide, report, retry = true)
@@ -487,7 +496,8 @@ class OpenAccount(val account: Account) {
     private fun upgrade(server: AccountServer, report: SyncReport) {
         val waiting = account.vaultIds().filter {
             it != account.personalId && it in data && account.vaultRole(it) == AccountStore.ROLE_OWNER &&
-                account.vaultRecord(it).flag("on_server") && !account.vaultRecord(it).flag("gone_from_server")
+                account.vaultRecord(it).flag("on_server") && !account.vaultRecord(it).flag("gone_from_server") &&
+                report.failed.none { failed -> failed.id == it }
         }
         if (waiting.isEmpty()) return
         val done = try {
@@ -506,7 +516,7 @@ class OpenAccount(val account: Account) {
         val session = VaultSync(account, server, id)
         val name = session.file.name
         try {
-            val local = data.getValue(id)
+            val local = data[id] ?: throw SyncError("The vault on this phone cannot be read. Nothing was changed.")
             val result = session.prepare(local)
             if (!session.hasWork()) return
             val choices = if (result.conflicts.isEmpty()) null else decide(name, result) ?: run {
@@ -517,10 +527,13 @@ class OpenAccount(val account: Account) {
             if (result.pulled > 0 || result.conflicts.isNotEmpty()) report.changes += "$name: ${result.summary()}"
             if (!account.canWrite(id) && result.needsPush) report.readOnly += name
         } catch (e: Conflict409) {
-            if (!retry) throw e
-            syncOne(server, id, decide, report, retry = false)      // the server moved on: merge again
+            if (retry) syncOne(server, id, decide, report, retry = false)      // the server moved on: merge again
+            else report.failed += AccountSync.FailedVault(id, name, e.message ?: "")
         } catch (e: NeedsNewerApp) {
             report.tooNew += name
+        } catch (e: SyncError) {
+            if (e.endsSync) throw e
+            report.failed += AccountSync.FailedVault(id, name, e.message ?: "")
         }
     }
 }

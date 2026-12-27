@@ -44,10 +44,11 @@ change, so check each project's own website before you choose.
 ## In more detail
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 5.1.11: everything the PC app
+a password manager with its own sync server. **Version 5.1.12: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 5.1.11: [the top buttons stay free during a sync](#new-in-5111-the-top-buttons-stay-free-during-a-sync);
+apps. New in 5.1.12: [one vault no longer stops the sync of the others](#new-in-5112-one-vault-no-longer-stops-the-others);
+in 5.1.11: [the top buttons stay free during a sync](#new-in-5111-the-top-buttons-stay-free-during-a-sync);
 in 5.1.10: [servers on your own network, on Android 17](#new-in-5110-servers-on-your-own-network-on-android-17);
 in 5.1.9: [nothing saved for https on an http page](#new-in-519-nothing-saved-for-https-on-an-http-page);
 in 5.1.8: [the names of vaults and contacts are sealed, and autofill is stricter](#new-in-518-sealed-names-and-a-stricter-autofill);
@@ -108,6 +109,16 @@ on your own network. The iPhone app is a separate project.
 | 29. Vault and contact names in `account.json` are sealed; autofill by the saved host and its subdomains only, with the Public Suffix List | done (5.1.8) |
 | 30. Autofill on an `http://` page offers only entries saved for `http://`, as on the PC | done (5.1.9) |
 | 31. Android 17: the permission to reach a server on the local network, asked for when it is needed | done (5.1.10) |
+
+## New in 5.1.12: one vault no longer stops the others
+
+When one vault could not be synced, for example because the app does not
+trust the key the server offers for it, the sync ended there and the vaults
+after it were not synced. Now that vault is left as it is, here and on the
+server, nothing of it is sent, and all the others are synced. A message that
+stays says which vault it was and why, and the line under the account's name
+keeps the time of the last complete sync. A server that does not answer or
+refuses the login still ends the sync.
 
 ## New in 5.1.11: the top buttons stay free during a sync
 

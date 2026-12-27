@@ -57,7 +57,7 @@ class V5ScreensTest {
     }
 
     @Test fun theSyncSummaryNamesUpgradedVaults() {
-        val state = source("AppState.kt")
+        val state = source("SyncSummary.kt")
         assertTrue(state.contains("report.upgraded"))
         assertTrue(state.contains("\"New post-quantum key for: \""))
     }

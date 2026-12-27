@@ -29,7 +29,9 @@ import java.net.InetAddress
  * ``fresh``: the user said no just now; ``dropped``: nobody answered (the
  * app locked meanwhile), so there is nothing to say.
  */
-class LocalNetworkRefused(val fresh: Boolean = false, val dropped: Boolean = false) : SyncError(LocalAccessRules.REFUSED)
+class LocalNetworkRefused(val fresh: Boolean = false, val dropped: Boolean = false) : SyncError(LocalAccessRules.REFUSED) {
+    override val endsSync get() = true
+}
 
 /** When to ask, apart from Android itself (LocalAccessRulesTest). */
 object LocalAccessRules {

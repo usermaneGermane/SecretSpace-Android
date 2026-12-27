@@ -564,6 +564,9 @@ object AccountSync {
     }
 
     // ------------------------------------------------------------------ the list of vaults
+    /** A vault that could not be synced: ``name`` is empty for a new one whose key was refused (its name is sealed). */
+    class FailedVault(val id: String, val name: String, val message: String)
+
     class VaultChanges {
         val added = mutableListOf<String>()
         val uploaded = mutableListOf<String>()
@@ -574,6 +577,8 @@ object AccountSync {
         val rekeyed = mutableListOf<String>()
         val roles = mutableListOf<Pair<String, String>>()
         var serverTooOld = false
+        /** Left as they are, here and there, because of an error of their own (only with ``keepGoing``). */
+        val failed = mutableListOf<FailedVault>()
         val any get() = added.isNotEmpty() || uploaded.isNotEmpty() || gone.isNotEmpty() || removed.isNotEmpty() ||
             renamed.isNotEmpty() || rekeyed.isNotEmpty() || roles.isNotEmpty() || serverTooOld
     }
@@ -587,9 +592,19 @@ object AccountSync {
      * deleting someone's entries is their decision, not a sync's. Someone
      * else's vault gone from the list (this account was removed, or the
      * owner deleted it) is deleted here too.
+     *
+     * An error of one vault (a key that cannot be trusted, say) is thrown;
+     * with ``keepGoing`` that vault goes into [VaultChanges.failed] and the
+     * others go on. The caller must then leave it alone for the whole sync:
+     * nothing of it may be sent.
      */
-    fun reconcileVaults(account: Account, server: AccountServer): VaultChanges {
+    fun reconcileVaults(account: Account, server: AccountServer, keepGoing: Boolean = false): VaultChanges {
         val changes = VaultChanges()
+        fun failed(vaultId: String, e: SyncError) {
+            if (!keepGoing || e.endsSync) throw e
+            val name = if (vaultId in account.vaultIds()) account.vaultFile(vaultId).name else ""
+            changes.failed += FailedVault(vaultId, name, e.message ?: "")
+        }
         val extraHere = account.vaultIds().filter { it != account.personalId }
         val me = server.me()
         val listed = linkedMapOf<String, JsonObject>()
@@ -613,135 +628,143 @@ object AccountSync {
         if (!sealed.isNullOrEmpty() && sealed != account.sealedFiles()["recovery"]) account.setRecovery(sealed)
 
         for (vaultId in extraHere) {
-            var record = account.vaultRecord(vaultId)
-            var file = account.vaultFile(vaultId)
-            val there = listed[vaultId]
-            if (there == null) {
-                if (record.flag("on_server") && account.vaultRole(vaultId) != AccountStore.ROLE_OWNER) {
-                    // Someone else's vault, no longer listed for this account: it was removed from it, or an owner
-                    // deleted the vault. Its copy goes from this phone too (owner, 2026-11-28; the PC does the same).
-                    // An owner's copy is kept below, so a server that lost a vault cannot take it from everyone.
-                    account.deleteVault(vaultId)
-                    changes.removed += file.name
-                    continue
-                }
-                if (record.flag("on_server")) {
-                    if (!record.flag("gone_from_server")) {
-                        account.markVault(vaultId, "gone_from_server" to yes(true))
-                        changes.gone += file.name
+            try {
+                var record = account.vaultRecord(vaultId)
+                var file = account.vaultFile(vaultId)
+                val there = listed[vaultId]
+                if (there == null) {
+                    if (record.flag("on_server") && account.vaultRole(vaultId) != AccountStore.ROLE_OWNER) {
+                        // Someone else's vault, no longer listed for this account: it was removed from it, or an owner
+                        // deleted the vault. Its copy goes from this phone too (owner, 2026-11-28; the PC does the same).
+                        // An owner's copy is kept below, so a server that lost a vault cannot take it from everyone.
+                        account.deleteVault(vaultId)
+                        changes.removed += file.name
+                        continue
                     }
+                    if (record.flag("on_server")) {
+                        if (!record.flag("gone_from_server")) {
+                            account.markVault(vaultId, "gone_from_server" to yes(true))
+                            changes.gone += file.name
+                        }
+                        continue
+                    }
+                    record = ownWrapForServer(account, vaultId, record)
+                    val wrapped = record.text("wrapped_key")!!
+                    try {
+                        server.createVault(vaultId, file.sealedName(), wrapped,
+                            signKey(account, vaultId, file.generation, account.username, wrapped),
+                            signKeyPq(account, server, vaultId, file.generation, account.username, wrapped))
+                    } catch (e: Conflict409) {
+                        // The server still has this vault, but not for this account: it was removed from it and its
+                        // copy was put back (as SecretSpace before 0.13 allowed). A vault deleted on the server frees
+                        // its id, so this is no owner's lost vault. It goes, as a removed member's copy does (owner,
+                        // 2026-11-29: it blocked every Sync with "already has another vault").
+                        account.deleteVault(vaultId)
+                        changes.removed += file.name
+                        continue
+                    }
+                    account.markVault(vaultId, "on_server" to yes(true), "gone_from_server" to yes(false),
+                        "key_signer" to JsonPrimitive(account.username),
+                        "wrap_kinds" to JsonObject(mapOf(account.username to JsonPrimitive(ac.wrapKind(wrapped)))))
+                    changes.uploaded += file.name
                     continue
                 }
-                record = ownWrapForServer(account, vaultId, record)
-                val wrapped = record.text("wrapped_key")!!
-                try {
-                    server.createVault(vaultId, file.sealedName(), wrapped,
-                        signKey(account, vaultId, file.generation, account.username, wrapped),
-                        signKeyPq(account, server, vaultId, file.generation, account.username, wrapped))
-                } catch (e: Conflict409) {
-                    // The server still has this vault, but not for this account: it was removed from it and its
-                    // copy was put back (as SecretSpace before 0.13 allowed). A vault deleted on the server frees
-                    // its id, so this is no owner's lost vault. It goes, as a removed member's copy does (owner,
-                    // 2026-11-29: it blocked every Sync with "already has another vault").
-                    account.deleteVault(vaultId)
-                    changes.removed += file.name
-                    continue
+                if (!record.flag("on_server") || record.flag("gone_from_server")) {
+                    account.markVault(vaultId, "on_server" to yes(true), "gone_from_server" to yes(false))
                 }
-                account.markVault(vaultId, "on_server" to yes(true), "gone_from_server" to yes(false),
-                    "key_signer" to JsonPrimitive(account.username),
-                    "wrap_kinds" to JsonObject(mapOf(account.username to JsonPrimitive(ac.wrapKind(wrapped)))))
-                changes.uploaded += file.name
-                continue
-            }
-            if (!record.flag("on_server") || record.flag("gone_from_server")) {
-                account.markVault(vaultId, "on_server" to yes(true), "gone_from_server" to yes(false))
-            }
-            val generation = there.int("key_generation") ?: 0
-            val held = record.int("key_generation") ?: 0
-            if (generation < held) throw KeyNotTrusted(
-                "The server offers an older key for the vault “${file.name}” than this phone holds. Nothing " +
-                    "was changed, and nothing of this vault was sent.",
-            )
-            if (generation > held) {
-                val signer = checkKey(account, server, there, file.name, record.text("key_signer") ?: "", ownPqKnown)
-                try {
-                    account.rekeyVault(vaultId, there.text("wrapped_key") ?: "", generation)
-                } catch (e: Exception) {
-                    if (e !is CryptoError && e !is IllegalArgumentException) throw e
-                    throw SyncError("The new key of “${file.name}” cannot be opened by this account (${e.message}). " +
-                        "Nothing was changed.")
-                }
-                account.markVault(vaultId, "key_signer" to JsonPrimitive(signer))
-                changes.rekeyed += file.name
-                file = account.vaultFile(vaultId)
-            } else if ((there.text("wrapped_key") ?: "") != (record.text("wrapped_key") ?: "")) {
-                throw KeyNotTrusted(
-                    "The server's key for the vault “${file.name}” is not the one this phone holds, though the " +
-                        "vault's key was not changed. Nothing was changed, and nothing of this vault was sent.",
+                val generation = there.int("key_generation") ?: 0
+                val held = record.int("key_generation") ?: 0
+                if (generation < held) throw KeyNotTrusted(
+                    "The server offers an older key for the vault “${file.name}” than this phone holds. Nothing " +
+                        "was changed, and nothing of this vault was sent.",
                 )
-            } else if (there.text("key_sig").isNullOrEmpty()) {
-                try {
-                    server.putKeySig(vaultId, signKey(account, vaultId, held.toLong(), account.username,
-                        record.text("wrapped_key")!!), signKeyPq(account, server, vaultId, held.toLong(),
-                        account.username, record.text("wrapped_key")!!))
-                } catch (e: SyncError) {
-                    // signed meanwhile: nothing to add
+                if (generation > held) {
+                    val signer = checkKey(account, server, there, file.name, record.text("key_signer") ?: "", ownPqKnown)
+                    try {
+                        account.rekeyVault(vaultId, there.text("wrapped_key") ?: "", generation)
+                    } catch (e: Exception) {
+                        if (e !is CryptoError && e !is IllegalArgumentException) throw e
+                        throw SyncError("The new key of “${file.name}” cannot be opened by this account (${e.message}). " +
+                            "Nothing was changed.")
+                    }
+                    account.markVault(vaultId, "key_signer" to JsonPrimitive(signer))
+                    changes.rekeyed += file.name
+                    file = account.vaultFile(vaultId)
+                } else if ((there.text("wrapped_key") ?: "") != (record.text("wrapped_key") ?: "")) {
+                    throw KeyNotTrusted(
+                        "The server's key for the vault “${file.name}” is not the one this phone holds, though the " +
+                            "vault's key was not changed. Nothing was changed, and nothing of this vault was sent.",
+                    )
+                } else if (there.text("key_sig").isNullOrEmpty()) {
+                    try {
+                        server.putKeySig(vaultId, signKey(account, vaultId, held.toLong(), account.username,
+                            record.text("wrapped_key")!!), signKeyPq(account, server, vaultId, held.toLong(),
+                            account.username, record.text("wrapped_key")!!))
+                    } catch (e: SyncError) {
+                        // signed meanwhile: nothing to add
+                    }
+                    if (record.text("key_signer").isNullOrEmpty()) {
+                        account.markVault(vaultId, "key_signer" to JsonPrimitive(account.username))
+                    }
                 }
-                if (record.text("key_signer").isNullOrEmpty()) {
-                    account.markVault(vaultId, "key_signer" to JsonPrimitive(account.username))
+                // A key this account signed before it had PQ keys gets its ML-DSA signature now (every sync; one
+                // without key_sig gets none).
+                backfillKeySigPq(account, server, vaultId, there)
+                val role = there.text("role")?.takeIf { it in AccountStore.ROLES } ?: AccountStore.ROLE_OWNER
+                if (role != account.vaultRole(vaultId)) {
+                    account.markVault(vaultId, "role" to JsonPrimitive(role))
+                    changes.roles += file.name to role
                 }
-            }
-            // A key this account signed before it had PQ keys gets its ML-DSA signature now (every sync; one
-            // without key_sig gets none).
-            backfillKeySigPq(account, server, vaultId, there)
-            val role = there.text("role")?.takeIf { it in AccountStore.ROLES } ?: AccountStore.ROLE_OWNER
-            if (role != account.vaultRole(vaultId)) {
-                account.markVault(vaultId, "role" to JsonPrimitive(role))
-                changes.roles += file.name to role
-            }
-            val count = there.int("members")?.takeIf { it > 0 } ?: 1
-            if (count != (record.int("members")?.takeIf { it > 0 } ?: 1)) {
-                account.markVault(vaultId, "members" to JsonPrimitive(count))
-            }
-            record = account.vaultRecord(vaultId)
-            if (record.flag("rename_pending") && role != AccountStore.ROLE_OWNER) {
-                account.markVault(vaultId, "rename_pending" to yes(false))
+                val count = there.int("members")?.takeIf { it > 0 } ?: 1
+                if (count != (record.int("members")?.takeIf { it > 0 } ?: 1)) {
+                    account.markVault(vaultId, "members" to JsonPrimitive(count))
+                }
                 record = account.vaultRecord(vaultId)
-            }
-            if (record.flag("rename_pending")) {
-                server.renameVault(vaultId, file.sealedName())
-                account.markVault(vaultId, "rename_pending" to yes(false))
-                continue
-            }
-            val name = try {
-                AccountStore.cleanVaultName(file.openName(there.text("name") ?: ""))
-            } catch (e: Exception) {
-                continue                                // an unreadable name changes nothing
-            }
-            if (name != file.name) {
-                try {
-                    account.renameVault(vaultId, name, pending = false)
-                    changes.renamed += file.name to name
-                } catch (e: IllegalArgumentException) {
-                    // taken here: keep this device's name
+                if (record.flag("rename_pending") && role != AccountStore.ROLE_OWNER) {
+                    account.markVault(vaultId, "rename_pending" to yes(false))
+                    record = account.vaultRecord(vaultId)
                 }
+                if (record.flag("rename_pending")) {
+                    server.renameVault(vaultId, file.sealedName())
+                    account.markVault(vaultId, "rename_pending" to yes(false))
+                    continue
+                }
+                val name = try {
+                    AccountStore.cleanVaultName(file.openName(there.text("name") ?: ""))
+                } catch (e: Exception) {
+                    continue                                // an unreadable name changes nothing
+                }
+                if (name != file.name) {
+                    try {
+                        account.renameVault(vaultId, name, pending = false)
+                        changes.renamed += file.name to name
+                    } catch (e: IllegalArgumentException) {
+                        // taken here: keep this device's name
+                    }
+                }
+            } catch (e: SyncError) {
+                failed(vaultId, e)
             }
         }
 
         for ((vaultId, there) in listed) {
             if (vaultId in extraHere) continue
-            val signer = checkKey(account, server, there, "(new on the server)", ownPqKnown = ownPqKnown)
-            val file = try {
-                account.adoptVault(vaultId, there.text("wrapped_key") ?: "", there.text("name") ?: "",
-                    there.text("role") ?: AccountStore.ROLE_OWNER, there.int("key_generation") ?: 0,
-                    there.int("members") ?: 1)
-            } catch (e: Exception) {
-                if (e !is CryptoError && e !is IllegalArgumentException) throw e
-                throw SyncError("The server lists a vault this account cannot open (${e.message}). Nothing was changed.")
+            try {
+                val signer = checkKey(account, server, there, "(new on the server)", ownPqKnown = ownPqKnown)
+                val file = try {
+                    account.adoptVault(vaultId, there.text("wrapped_key") ?: "", there.text("name") ?: "",
+                        there.text("role") ?: AccountStore.ROLE_OWNER, there.int("key_generation") ?: 0,
+                        there.int("members") ?: 1)
+                } catch (e: Exception) {
+                    if (e !is CryptoError && e !is IllegalArgumentException) throw e
+                    throw SyncError("The server lists a vault this account cannot open (${e.message}). Nothing was changed.")
+                }
+                account.markVault(vaultId, "key_signer" to JsonPrimitive(signer))
+                backfillKeySigPq(account, server, vaultId, there)
+                changes.added += file.name
+            } catch (e: SyncError) {
+                failed(vaultId, e)
             }
-            account.markVault(vaultId, "key_signer" to JsonPrimitive(signer))
-            backfillKeySigPq(account, server, vaultId, there)
-            changes.added += file.name
         }
         return changes
     }
