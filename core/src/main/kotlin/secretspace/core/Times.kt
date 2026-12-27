@@ -29,6 +29,16 @@ object Times {
     fun long(stamp: String?, zone: ZoneId = ZoneId.systemDefault()): String =
         parse(stamp, zone)?.format(LONG) ?: "unknown time"
 
+    /**
+     * The account's line (the PC's synced_text): "Synced 07:31" today, "Synced 12 Dec" before. While the
+     * server cannot be reached, "Offline" comes first. Without a time (none was kept before 5.1.11): "On your server".
+     */
+    fun synced(stamp: String?, offline: Boolean, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String {
+        val time = short(stamp, now, zone)
+        if (offline) return if (time.isEmpty()) "Offline" else "Offline · synced $time"
+        return if (time.isEmpty()) "On your server" else "Synced $time"
+    }
+
     /** Short enough for a list row: the time for today, the day and month this year, else the month and year. */
     fun short(stamp: String?, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String {
         val moment = parse(stamp, zone) ?: return ""

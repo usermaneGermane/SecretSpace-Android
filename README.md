@@ -44,10 +44,11 @@ change, so check each project's own website before you choose.
 ## In more detail
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 5.1.10: everything the PC app
+a password manager with its own sync server. **Version 5.1.11: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 5.1.10: [servers on your own network, on Android 17](#new-in-5110-servers-on-your-own-network-on-android-17);
+apps. New in 5.1.11: [the top buttons stay free during a sync](#new-in-5111-the-top-buttons-stay-free-during-a-sync);
+in 5.1.10: [servers on your own network, on Android 17](#new-in-5110-servers-on-your-own-network-on-android-17);
 in 5.1.9: [nothing saved for https on an http page](#new-in-519-nothing-saved-for-https-on-an-http-page);
 in 5.1.8: [the names of vaults and contacts are sealed, and autofill is stricter](#new-in-518-sealed-names-and-a-stricter-autofill);
 in 5.1.7: [the Secret Key is locked to the phone too](#new-in-517-the-secret-key-is-locked-to-the-phone);
@@ -107,6 +108,20 @@ on your own network. The iPhone app is a separate project.
 | 29. Vault and contact names in `account.json` are sealed; autofill by the saved host and its subdomains only, with the Public Suffix List | done (5.1.8) |
 | 30. Autofill on an `http://` page offers only entries saved for `http://`, as on the PC | done (5.1.9) |
 | 31. Android 17: the permission to reach a server on the local network, asked for when it is needed | done (5.1.10) |
+
+## New in 5.1.11: the top buttons stay free during a sync
+
+The *Syncing…* line no longer lies over the top of the screen. The vault
+screen says it under the account's name; the other screens show it at the
+bottom, in a place of its own. Meanwhile entries, Settings, Vaults and Lock
+work; Import and Export wait, Members and the Server log load when the sync
+is done. A sync that ends after the app was locked shows nothing over the
+lock screen.
+
+The line under the account's name says when the last sync went through
+(*Synced 14:05*), and *Offline* while the server does not answer. Pressing
+Sync then says what that means, with *Try again*; an unlock away from home
+shows no message.
 
 ## New in 5.1.10: servers on your own network, on Android 17
 

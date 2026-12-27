@@ -16,6 +16,15 @@ class TimesTest {
         assertEquals("unknown time", Times.long("yesterday", sofia))
     }
 
+    @Test fun theAccountsLineSaysWhenItSynced() {
+        val now = Instant.parse("2026-11-26T21:00:00Z")
+        assertEquals("Synced 22:20", Times.synced("2026-11-26T20:20:38Z", false, now, sofia))
+        assertEquals("Synced 7 Jan", Times.synced("2026-01-07T10:00:00.123Z", false, now, sofia))
+        assertEquals("Offline · synced 22:20", Times.synced("2026-11-26T20:20:38Z", true, now, sofia))
+        assertEquals("Offline", Times.synced(null, true, now, sofia))
+        assertEquals("On your server", Times.synced(null, false, now, sofia))
+    }
+
     @Test fun aListRowIsShort() {
         val now = Instant.parse("2026-11-26T21:00:00Z")
         assertEquals("22:20", Times.short("2026-11-26T20:20:38Z", now, sofia))

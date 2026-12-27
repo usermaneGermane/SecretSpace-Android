@@ -68,6 +68,14 @@ object Prefs {
         phoneLockNotices -= username
     }
 
+    /** By username: when its vaults were last brought in step with the server, on this phone. */
+    private fun syncTimes(context: Context) = context.getSharedPreferences("last_synced", Context.MODE_PRIVATE)
+
+    fun lastSynced(context: Context, username: String): String? = syncTimes(context).getString(username, null)
+
+    fun setLastSynced(context: Context, username: String, stamp: String?) =
+        syncTimes(context).edit().putString(username, stamp).apply()          // null: forgotten
+
     fun setAppearance(context: Context, value: String) {
         appearance = value
         store(context).edit().putString("appearance", value).apply()

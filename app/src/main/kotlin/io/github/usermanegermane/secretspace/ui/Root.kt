@@ -3,8 +3,10 @@ package io.github.usermanegermane.secretspace.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
@@ -66,6 +68,7 @@ fun Root(state: AppState) {
         }
     }
     state.question?.let { ConflictDialog(state, it) }
+    state.serverAway?.let { ServerAwayDialog(state, it) }
     LocalAccessDialogs(state.local)
     if (state.local.prompt != null || state.local.refused) Unit         // one dialog at a time
     else if (state.namesNotice && state.busy == null) NamesDamagedNotice(state)
@@ -77,33 +80,37 @@ fun Root(state: AppState) {
                 dismissActionContentColor = Look.c.muted, actionColor = Look.c.green)
         }
     }) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding).background(Look.c.bg)) {
-            when (val screen = state.screen) {
-                Screen.Welcome -> WelcomeScreen(state)
-                Screen.SignIn -> SignInScreen(state)
-                Screen.Create -> CreateScreen(state)
-                Screen.CreateKit -> CreateKitScreen(state)
-                Screen.CreateWords -> CreateWordsScreen(state)
-                Screen.CreateCheck -> CreateCheckScreen(state)
-                is Screen.Unlock -> UnlockScreen(state, screen.username)
-                Screen.Vault -> VaultScreen(state)
-                is Screen.Entry -> EntryScreen(state, screen.vaultId, screen.entryId)
-                is Screen.Edit -> EditScreen(state, screen.vaultId, screen.entryId)
-                is Screen.History -> HistoryScreen(state, screen.vaultId, screen.entryId)
-                is Screen.Archive -> ArchiveScreen(state, screen.vaultId)
-                Screen.Settings -> SettingsScreen(state)
-                Screen.Vaults -> VaultsScreen(state)
-                is Screen.Members -> MembersScreen(state, screen.vaultId)
-                is Screen.Activity -> ActivityScreen(state, screen.vaultId)
-                Screen.NewPhrase -> NewPhraseScreen(state)
-                is Screen.Recover -> RecoverScreen(state, screen.username)
-                Screen.RecoverPassword -> RecoverPasswordScreen(state)
-                Screen.RecoverKit -> RecoverKitScreen(state)
-                is Screen.ServerLog -> ServerLogScreen(state, screen.vaultId)
-                Screen.Connect -> ConnectScreen(state)
+        Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).background(Look.c.bg)) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (val screen = state.screen) {
+                    Screen.Welcome -> WelcomeScreen(state)
+                    Screen.SignIn -> SignInScreen(state)
+                    Screen.Create -> CreateScreen(state)
+                    Screen.CreateKit -> CreateKitScreen(state)
+                    Screen.CreateWords -> CreateWordsScreen(state)
+                    Screen.CreateCheck -> CreateCheckScreen(state)
+                    is Screen.Unlock -> UnlockScreen(state, screen.username)
+                    Screen.Vault -> VaultScreen(state)
+                    is Screen.Entry -> EntryScreen(state, screen.vaultId, screen.entryId)
+                    is Screen.Edit -> EditScreen(state, screen.vaultId, screen.entryId)
+                    is Screen.History -> HistoryScreen(state, screen.vaultId, screen.entryId)
+                    is Screen.Archive -> ArchiveScreen(state, screen.vaultId)
+                    Screen.Settings -> SettingsScreen(state)
+                    Screen.Vaults -> VaultsScreen(state)
+                    is Screen.Members -> MembersScreen(state, screen.vaultId)
+                    is Screen.Activity -> ActivityScreen(state, screen.vaultId)
+                    Screen.NewPhrase -> NewPhraseScreen(state)
+                    is Screen.Recover -> RecoverScreen(state, screen.username)
+                    Screen.RecoverPassword -> RecoverPasswordScreen(state)
+                    Screen.RecoverKit -> RecoverKitScreen(state)
+                    is Screen.ServerLog -> ServerLogScreen(state, screen.vaultId)
+                    Screen.Connect -> ConnectScreen(state)
+                }
             }
-            state.busy?.let {
-                Column(Modifier.fillMaxWidth().background(Look.c.header)) {
+            // In a place of its own, below (and above the keyboard): over the top it covered the buttons
+            // there. The vault screen says it under the account's name.
+            state.busy?.takeIf { state.screen != Screen.Vault }?.let {
+                Column(Modifier.fillMaxWidth().background(Look.c.header).imePadding()) {
                     LinearProgressIndicator(Modifier.fillMaxWidth(), color = Look.c.green, trackColor = Look.c.border)
                     Text(it, Modifier.padding(horizontal = Sp.l, vertical = Sp.s), style = Type.smallBold, color = Look.c.muted)
                 }

@@ -27,6 +27,7 @@ import secretspace.core.DeviceSecretStore
 import secretspace.core.Lockout
 import secretspace.core.Recovery
 import secretspace.core.SecretKeyNeeded
+import secretspace.core.ServerUnreachable
 import java.io.File
 
 /** Where the app is. */
@@ -101,6 +102,26 @@ class AppState(private val context: Context) {
     val lockout = Lockout(File(home, "unlock_failures.json"))
     var version by mutableIntStateOf(0)
         private set
+    /** The server did not answer when it was last asked (the account's line says so). */
+    var offline by mutableStateOf(false)
+        private set
+    /** The dialog after a press of Sync that found no server. */
+    var serverAway by mutableStateOf<ServerUnreachable?>(null)
+
+    /** "Synced 14:05", "Offline · synced 14:05" or "On this phone only". */
+    val whereText: String get() {
+        version                                                // read: a sync that ended draws the line again
+        val account = open?.account
+        if (account?.server == null) return "On this phone only"
+        return secretspace.core.Times.synced(Prefs.lastSynced(context, account.username), offline)
+    }
+
+    /** A sync went through: the account's line says when. Not while something of it still waits. */
+    private fun synced(account: OpenAccount, report: OpenAccount.SyncReport? = null) {
+        offline = false
+        if (report != null && (report.leftForLater.isNotEmpty() || report.tooNew.isNotEmpty())) return
+        Prefs.setLastSynced(context, account.account.username, java.time.Instant.now().toString())
+    }
 
     /** When the app went to the background; it locks if it stays there too long. */
     private var leftAt = 0L
@@ -127,9 +148,15 @@ class AppState(private val context: Context) {
         message = text
     }
 
-    /** Run ``work`` off the main thread with a line saying what is happening; errors become the message. */
+    /**
+     * Run ``work`` off the main thread with a line saying what is happening; errors become the message.
+     * One thing at a time: with the account open, what is asked for meanwhile is refused in words.
+     */
     fun run(what: String, work: suspend () -> Unit) {
-        if (busy != null) return
+        busy?.let {
+            if (open != null) say(stillRunning(it))
+            return
+        }
         busy = what
         scope.launch {
             try {
@@ -137,6 +164,7 @@ class AppState(private val context: Context) {
             } catch (e: LocalNetworkRefused) {
                 if (!e.dropped) local.refused = true
             } catch (e: Exception) {
+                if (e is ServerUnreachable && open != null) offline = true
                 message = e.message ?: e.javaClass.simpleName
             } finally {
                 busy = null
@@ -153,7 +181,9 @@ class AppState(private val context: Context) {
             val signed = withContext(Dispatchers.Default) {
                 AccountSync.signIn(store, url.trim(), ca, username.trim(), password, kit.ifBlank { null })
             }
-            opened(OpenAccount(signed.account), password)
+            val account = OpenAccount(signed.account)
+            synced(account)                                    // signing in brought everything
+            opened(account, password)
         } catch (e: SecretKeyNeeded) {
             onNeedsKit()
             throw e
@@ -211,7 +241,7 @@ class AppState(private val context: Context) {
             val open = OpenAccount(account)
             opened(open, null)
             try {
-                withContext(Dispatchers.IO) { open.sync { _, _ -> null } }
+                synced(open, withContext(Dispatchers.IO) { open.sync { _, _ -> null } })
                 say("Account “${account.username}” created and on the server")
             } catch (e: Exception) {
                 say("Account “${account.username}” created. Sync did not run yet: ${e.message}")
@@ -407,14 +437,19 @@ class AppState(private val context: Context) {
                 val report = withContext(Dispatchers.IO) {
                     local.quietly(LocalAccessRules.Moment.AFTER_UNLOCK) { account.sync { _, _ -> null } }
                 }
+                if (open === account) synced(account, report)
                 val waiting = report.leftForLater
                 val listed = vaultListLines(report)
-                if (waiting.isNotEmpty()) say("Synced. Changes on both sides wait in " + waiting.joinToString(", ") +
+                if (open !== account) Unit                 // locked meanwhile: the lock screen names no vault
+                else if (waiting.isNotEmpty()) say("Synced. Changes on both sides wait in " + waiting.joinToString(", ") +
                     ": press Sync to decide.")
                 else if (listed.isNotEmpty()) say(listed.joinToString("\n"))
             } catch (e: LocalNetworkRefused) {
                 if (e.fresh) local.refused = true
                 else if (!e.dropped && local.front != null) say("Sync did not run: ${e.message}")
+            } catch (e: ServerUnreachable) {
+                // Nobody pressed Sync: the account's line says it, no message at every unlock away from home.
+                if (open === account) offline = true
             } catch (e: Exception) {
                 say("Sync did not run: ${e.message}")
             }
@@ -441,6 +476,7 @@ class AppState(private val context: Context) {
                 val removed = withContext(Dispatchers.IO) {
                     local.quietly(LocalAccessRules.Moment.AFTER_UNLOCK) { account.checkMembership() }
                 }
+                if (open === account) offline = false
                 if (open !== account || removed.isEmpty()) return@launch      // locked meanwhile: nothing to show
                 // the vault on screen may be one that was just removed
                 if (vaultId != ALL && vaultId !in account.account.vaultIds()) vaultId = account.account.personalId
@@ -448,8 +484,10 @@ class AppState(private val context: Context) {
                 changed()
             } catch (e: LocalNetworkRefused) {
                 if (e.fresh) local.refused = true                             // said once, right after the no
+            } catch (e: ServerUnreachable) {
+                if (open === account) offline = true                          // the account's line says it
             } catch (e: Exception) {
-                // unreachable, or the login refused: the vaults stay until the server answers
+                // the login refused: the vaults stay until the server answers
             } finally {
                 checking = false
             }
@@ -508,6 +546,8 @@ class AppState(private val context: Context) {
         question = null
         newPhrase = null
         namesNotice = false
+        offline = false
+        serverAway = null
         val name = open?.account?.username
         open = null
         vaultId = null
@@ -543,7 +583,17 @@ class AppState(private val context: Context) {
         val account = open ?: return
         if (account.account.server == null) return say("This account is not on a server.")
         if (checking) return say("A sync is already running")
-        run("Syncing…") { say(syncNow(account)) }
+        run("Syncing…") {
+            try {
+                val text = syncNow(account)
+                if (open === account) say(text)            // not over the lock screen
+            } catch (e: ServerUnreachable) {
+                if (open === account) {
+                    offline = true
+                    serverAway = e
+                }
+            }
+        }
     }
 
     /** One Sync of every vault; what it did, in lines. Conflicts are asked in [question]. */
@@ -551,7 +601,10 @@ class AppState(private val context: Context) {
         val report = withContext(Dispatchers.IO) {
             account.sync { name, result ->
                 val asked = Question(name, result, CompletableDeferred())
-                runBlocking(Dispatchers.Main) { question = asked }
+                runBlocking(Dispatchers.Main) {
+                    // Locked while the sync ran: left for the next Sync, nothing is shown over the lock screen.
+                    if (open === account) question = asked else asked.answer.complete(null)
+                }
                 try {
                     runBlocking { asked.answer.await() }
                 } finally {
@@ -559,6 +612,7 @@ class AppState(private val context: Context) {
                 }
             }
         }
+        if (open === account) synced(account, report)
         val lines = vaultListLines(report) + report.changes + report.leftForLater.map { "$it: left for the next Sync" } +
             report.tooNew.map { "$it: changed by a newer SecretSpace, nothing changed" } +
             report.readOnly.map { "$it: read only, nothing sent" }
@@ -644,6 +698,8 @@ class AppState(private val context: Context) {
     }
 
     companion object {
+        fun stillRunning(busy: String) = "“$busy” is still running. Try again when it is done."
+
         /** state.vaultId for "All vaults". */
         const val ALL = "*all*"
         const val DROP_NEW_ACCOUNT_MS = 10 * 60_000L

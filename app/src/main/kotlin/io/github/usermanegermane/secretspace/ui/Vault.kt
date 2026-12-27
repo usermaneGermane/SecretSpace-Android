@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -72,8 +73,15 @@ fun VaultScreen(state: AppState) {
             Column(Modifier.weight(1f)) {
                 Text(open.account.username, style = Type.bodyBold, color = Look.c.text, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
-                Text(if (open.account.server != null) "Synced with your server" else "On this phone only",
-                    style = Type.caption, color = Look.c.muted, maxLines = 1)
+                // What runs is said here, in the line's own place: nothing covers the buttons beside it.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (state.busy != null) {
+                        CircularProgressIndicator(Modifier.size(12.dp), color = Look.c.green, strokeWidth = 2.dp)
+                        Spacer(Modifier.width(Sp.xs))
+                    }
+                    Text(state.busy ?: state.whereText,
+                        style = Type.caption, color = Look.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             if (open.account.server != null) IconButton(onClick = { state.sync() }, enabled = state.busy == null) {
                 Icon(Icons.Filled.Refresh, contentDescription = "Sync", tint = Look.c.text)
@@ -96,8 +104,9 @@ fun VaultScreen(state: AppState) {
                         if (why.isEmpty()) state.screen = Screen.Members(current.id) else state.say(why)
                     })
                     if (!all && current.canWrite) DropdownMenuItem(text = { Text("Import into “${current.name}”…", style = Type.body) },
-                        onClick = { menu = false; importing = true })
-                    if (!all) DropdownMenuItem(text = { Text("Export “${current.name}”…", style = Type.body) }, onClick = {
+                        enabled = state.busy == null, onClick = { menu = false; importing = true })
+                    if (!all) DropdownMenuItem(text = { Text("Export “${current.name}”…", style = Type.body) },
+                        enabled = state.busy == null, onClick = {
                         menu = false; exporting = true
                     })
                     DropdownMenuItem(text = { Text("Vaults", style = Type.body) }, onClick = {

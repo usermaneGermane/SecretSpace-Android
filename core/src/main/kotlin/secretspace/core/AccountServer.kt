@@ -9,28 +9,34 @@ import kotlinx.serialization.json.jsonPrimitive
 import secretspace.core.Disk.int
 import secretspace.core.Disk.obj
 import secretspace.core.Disk.text
+import java.io.EOFException
 import java.io.File
 import java.io.IOException
-import java.net.ConnectException
 import java.net.HttpURLConnection
-import java.net.NoRouteToHostException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLEncoder
 import java.net.UnknownHostException
 import java.security.KeyStore
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.TrustManagerFactory
 import secretspace.core.AccountCrypto as ac
 
 /** Anything that stopped a sync, phrased for the user. */
 open class SyncError(message: String) : Exception(message)
 class Conflict409(message: String) : SyncError(message)
-class ServerUnreachable(message: String) : SyncError(message)
+/** No answer: not on its network, switched off, or the connection broke off. ``detail`` is the system's own word for it. */
+class ServerUnreachable(val url: String, val detail: String) : SyncError(
+    "Your server can't be reached ($url). Check that this phone is on its network or VPN, and that the server is on.",
+)
 class LoginFailed(message: String) : SyncError(message)
 class KeyNotTrusted(message: String) : SyncError(message)
 class KeyChanged(message: String) : SyncError(message)
@@ -79,6 +85,24 @@ open class AccountServer(url: String, private val caFile: String = "", private v
         const val CLIENT_HEADER = "X-SecretSpace-Client"
         /** Calls that are not made with the session (or that end it): a 401 on them is an answer, not an expired login. */
         val NO_RELOGIN = listOf("/v2/login", "/v2/logout", "/v2/prelogin/", "/v2/recovery")
+
+        /** A server that is not there is known after this, not after the time an answer may take. */
+        const val CONNECT_MS = 10_000
+
+        /** What an exchange that broke off means for the user. A refused certificate is said only when it is one. */
+        internal fun failure(url: String, e: IOException): SyncError {
+            val causes = generateSequence<Throwable>(e) { it.cause }.take(10).toList()
+            return when {
+                causes.any { it is CertificateException || it is CertPathValidatorException || it is SSLPeerUnverifiedException } ->
+                    SyncError("The server's certificate was rejected (${e.message}). If it is self-signed, " +
+                        "give this device the server's certificate file.")
+                causes.any { it is SocketException || it is UnknownHostException || it is SocketTimeoutException ||
+                    it is EOFException } -> ServerUnreachable(url, e.message ?: e.javaClass.simpleName)
+                e is SSLException -> SyncError("No secure connection to the server (${e.message}). Check the address " +
+                    "and the port, then try again.")
+                else -> SyncError("Unexpected reply from the server: ${e.message}")
+            }
+        }
 
         fun quote(name: String): String = URLEncoder.encode(name, "UTF-8").replace("+", "%20")
     }
@@ -189,7 +213,7 @@ open class AccountServer(url: String, private val caFile: String = "", private v
         try {
             if (connection is HttpsURLConnection) socketFactory?.let { connection.sslSocketFactory = it }
             connection.requestMethod = method
-            connection.connectTimeout = timeoutMs
+            connection.connectTimeout = minOf(timeoutMs, CONNECT_MS)
             connection.readTimeout = timeoutMs
             connection.instanceFollowRedirects = false
             connection.setRequestProperty("Authorization", "Bearer $token")
@@ -214,17 +238,8 @@ open class AccountServer(url: String, private val caFile: String = "", private v
             } catch (e: Exception) {
                 null
             } ?: throw SyncError("Unexpected reply from the server.")
-        } catch (e: SSLException) {
-            throw SyncError("The server's certificate was rejected (${e.message}). If it is self-signed, " +
-                "give this device the server's certificate file.")
         } catch (e: IOException) {
-            if (e is ConnectException || e is UnknownHostException || e is NoRouteToHostException ||
-                e is SocketTimeoutException
-            ) throw ServerUnreachable(
-                "Could not reach $url (${e.message}). Check the address, and that this phone is on " +
-                    "the server's network or VPN.",
-            )
-            throw SyncError("Unexpected reply from the server: ${e.message}")
+            throw failure(url, e)
         } finally {
             // Only a call that broke off shuts its connection: one read to its
             // end is kept for the next call.
