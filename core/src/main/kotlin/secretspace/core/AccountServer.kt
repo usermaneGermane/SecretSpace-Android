@@ -31,13 +31,20 @@ import javax.net.ssl.TrustManagerFactory
 import secretspace.core.AccountCrypto as ac
 
 /** Anything that stopped a sync, phrased for the user. */
-open class SyncError(message: String) : Exception(message)
+open class SyncError(message: String) : Exception(message) {
+    /** True: nothing more of this sync can work. Else it concerns one vault, and the others still sync. */
+    open val endsSync: Boolean get() = false
+}
 class Conflict409(message: String) : SyncError(message)
 /** No answer: not on its network, switched off, or the connection broke off. ``detail`` is the system's own word for it. */
 class ServerUnreachable(val url: String, val detail: String) : SyncError(
     "Your server can't be reached ($url). Check that this phone is on its network or VPN, and that the server is on.",
-)
-class LoginFailed(message: String) : SyncError(message)
+) {
+    override val endsSync get() = true
+}
+class LoginFailed(message: String) : SyncError(message) {
+    override val endsSync get() = true
+}
 class KeyNotTrusted(message: String) : SyncError(message)
 class KeyChanged(message: String) : SyncError(message)
 class NeedsNewerApp(message: String) : SyncError(message)

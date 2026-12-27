@@ -2,6 +2,20 @@
 
 Every released version of SecretSpace-Android, newest first. Built from the [GitHub releases](https://github.com/usermaneGermane/SecretSpace-Android/releases). Download, install and checksum notes are left out: they are on each release page. Pre-releases (test versions) are marked.
 
+## [5.1.12](https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v5.1.12) - 2026-12-27
+
+**SecretSpace for Android 5.1.12:** one vault that cannot be synced no longer stops the others.
+
+- **The problem:** when one vault could not be synced, for example because the app does not trust the key the server offers for it, the sync ended there. The vaults after it were not synced.
+- **Now** that vault is left as it is, and all the others are synced. Nothing of the vault with the problem is sent.
+- **You see which one and why:** a message names each vault that was not synced, with the reason, and stays until you close it. *Try again* is right there. It also comes after the sync at unlock.
+- **The line under your name** keeps the time of the last complete sync when a vault was left out.
+- **As before,** a server that does not answer or refuses the login ends the sync.
+
+No change to the vault format, the account on the server or the sync protocol.
+
+**Works with** SecretSpace server 5.0 and 5.1, and every 5.x app.
+
 ## [5.1.11](https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v5.1.11) - 2026-12-27
 
 **SecretSpace for Android 5.1.11:** the buttons at the top stay free while the app syncs, and a clear message when your server cannot be reached.

@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +46,7 @@ import io.github.usermanegermane.secretspace.Biometric
 import io.github.usermanegermane.secretspace.Question
 import io.github.usermanegermane.secretspace.Updates
 import io.github.usermanegermane.secretspace.Screen
+import io.github.usermanegermane.secretspace.SyncTrouble
 import secretspace.core.AdminPage
 import secretspace.core.AppVersion
 import secretspace.core.Disk.text
@@ -193,6 +196,28 @@ fun ServerAwayDialog(state: AppState, away: ServerUnreachable) {
         } },
         confirmButton = { MainButton("Try again", { state.serverAway = null; state.sync() }) },
         dismissButton = { QuietButton("Close", { state.serverAway = null }) },
+    )
+}
+
+/** A sync left a vault out because of an error: which and why, and what the sync did with the others. */
+@Composable
+fun SyncTroubleDialog(state: AppState, trouble: SyncTrouble) {
+    AlertDialog(
+        onDismissRequest = { state.syncTrouble = null }, containerColor = Look.c.card, shape = Radius.dialog,
+        title = { Text("Not everything was synced", style = Type.heading) },
+        text = { Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+            if (trouble.before.isNotEmpty()) {
+                Text(trouble.before, style = Type.body, color = Look.c.muted)
+                Gap()
+            }
+            Text(trouble.failed.joinToString("\n\n"), style = Type.body, color = Look.c.danger)
+            if (trouble.others.isNotEmpty()) {
+                Gap()
+                Text("The rest of this sync:\n" + trouble.others.joinToString("\n"), style = Type.body, color = Look.c.muted)
+            }
+        } },
+        confirmButton = { MainButton("Try again", { state.syncTrouble = null; state.sync() }) },
+        dismissButton = { QuietButton("Close", { state.syncTrouble = null }) },
     )
 }
 

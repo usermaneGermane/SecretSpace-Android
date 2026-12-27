@@ -386,7 +386,9 @@ class PqSign2Test {
         val vault = session(b) { s -> (s.me()["vaults"] as JsonArray).map { it.jsonObject }
             .single { it.text("kind") != "personal" }.text("id")!! }
         setPqSig(vault, "k2b13", ac.signPq(ac.newKeyset(), messageFor(vault, "k2b13")))
-        assertContains(assertFailsWith<KeyNotTrusted> { sync(b) }.message!!, "post-quantum signature")
+        val refused = sync(b).failed.single()                // the vault is left out; the sync itself goes on
+        assertEquals(vault to "", refused.id to refused.name)
+        assertContains(refused.message, "post-quantum signature")
         assertFalse(vault in b.account.vaultIds())
         assertNull(b.account.contact("k2a13"), "nothing changed")
     }
@@ -400,7 +402,7 @@ class PqSign2Test {
         // The server withholds the signer's PQ keys: the phone cannot check its ML-DSA one.
         pc("record_put", mapOf("who" to "k2a14", "fields" to
             listOf("mlkem_public", "mldsa_public", "pq_sig", "pq_sig_mldsa").associateWith { "" }))
-        assertContains(assertFailsWith<KeyNotTrusted> { sync(b) }.message!!, "cannot check")
+        assertContains(sync(b).failed.single().message, "cannot check")
         assertEquals(listOf(b.account.personalId), b.account.vaultIds())
         assertNull(b.account.contact("k2a14"), "a first-seen contact is kept only once the key checks out")
     }
@@ -424,7 +426,8 @@ class PqSign2Test {
         val held = b.account.vaultRecord(vault).long("key_generation")
         val real = b.account.contact("k2a15")!!.mldsaPublic
         assertNotNull(real)
-        assertFailsWith<KeyNotTrusted> { sync(b) }
+        assertEquals(listOf("Team"), sync(b).failed.map { it.name })
+        assertFailsWith<KeyNotTrusted> { session(b) { AccountSync.reconcileVaults(b.account, it) } }
         assertEquals(held, b.account.vaultRecord(vault).long("key_generation"))
         assertContentEquals(real, b.account.contact("k2a15")!!.mldsaPublic)
     }

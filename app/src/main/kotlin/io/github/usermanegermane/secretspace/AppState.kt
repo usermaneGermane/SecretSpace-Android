@@ -107,6 +107,8 @@ class AppState(private val context: Context) {
         private set
     /** The dialog after a press of Sync that found no server. */
     var serverAway by mutableStateOf<ServerUnreachable?>(null)
+    /** The dialog after a sync that left a vault out because of an error. */
+    var syncTrouble by mutableStateOf<SyncTrouble?>(null)
 
     /** "Synced 14:05", "Offline · synced 14:05" or "On this phone only". */
     val whereText: String get() {
@@ -119,7 +121,7 @@ class AppState(private val context: Context) {
     /** A sync went through: the account's line says when. Not while something of it still waits. */
     private fun synced(account: OpenAccount, report: OpenAccount.SyncReport? = null) {
         offline = false
-        if (report != null && (report.leftForLater.isNotEmpty() || report.tooNew.isNotEmpty())) return
+        if (report != null && !SyncSummary.complete(report)) return
         Prefs.setLastSynced(context, account.account.username, java.time.Instant.now().toString())
     }
 
@@ -241,8 +243,10 @@ class AppState(private val context: Context) {
             val open = OpenAccount(account)
             opened(open, null)
             try {
-                synced(open, withContext(Dispatchers.IO) { open.sync { _, _ -> null } })
-                say("Account “${account.username}” created and on the server")
+                val report = withContext(Dispatchers.IO) { open.sync { _, _ -> null } }
+                synced(open, report)
+                if (report.failed.isEmpty()) say("Account “${account.username}” created and on the server")
+                else tell(open, report, "Account “${account.username}” created. ")
             } catch (e: Exception) {
                 say("Account “${account.username}” created. Sync did not run yet: ${e.message}")
             }
@@ -317,7 +321,7 @@ class AppState(private val context: Context) {
             withContext(Dispatchers.IO) { account.account.forgetNames() }
             if (account.account.server == null) say("Done. This phone knows your Personal vault only.")
             else try {
-                say("Done. Compare your contacts' fingerprints again.\n" + syncNow(account))
+                tell(account, syncNow(account), "Done. Compare your contacts' fingerprints again.\n")
             } catch (e: Exception) {
                 say("Done. Sync did not run yet: ${e.message}")
             }
@@ -441,6 +445,7 @@ class AppState(private val context: Context) {
                 val waiting = report.leftForLater
                 val listed = vaultListLines(report)
                 if (open !== account) Unit                 // locked meanwhile: the lock screen names no vault
+                else if (report.failed.isNotEmpty()) tell(account, report)
                 else if (waiting.isNotEmpty()) say("Synced. Changes on both sides wait in " + waiting.joinToString(", ") +
                     ": press Sync to decide.")
                 else if (listed.isNotEmpty()) say(listed.joinToString("\n"))
@@ -548,6 +553,7 @@ class AppState(private val context: Context) {
         namesNotice = false
         offline = false
         serverAway = null
+        syncTrouble = null
         val name = open?.account?.username
         open = null
         vaultId = null
@@ -585,8 +591,7 @@ class AppState(private val context: Context) {
         if (checking) return say("A sync is already running")
         run("Syncing…") {
             try {
-                val text = syncNow(account)
-                if (open === account) say(text)            // not over the lock screen
+                tell(account, syncNow(account))
             } catch (e: ServerUnreachable) {
                 if (open === account) {
                     offline = true
@@ -596,8 +601,8 @@ class AppState(private val context: Context) {
         }
     }
 
-    /** One Sync of every vault; what it did, in lines. Conflicts are asked in [question]. */
-    private suspend fun syncNow(account: OpenAccount): String {
+    /** One Sync of every vault; [tell] says what it did. Conflicts are asked in [question]. */
+    private suspend fun syncNow(account: OpenAccount): OpenAccount.SyncReport {
         val report = withContext(Dispatchers.IO) {
             account.sync { name, result ->
                 val asked = Question(name, result, CompletableDeferred())
@@ -613,23 +618,22 @@ class AppState(private val context: Context) {
             }
         }
         if (open === account) synced(account, report)
-        val lines = vaultListLines(report) + report.changes + report.leftForLater.map { "$it: left for the next Sync" } +
-            report.tooNew.map { "$it: changed by a newer SecretSpace, nothing changed" } +
-            report.readOnly.map { "$it: read only, nothing sent" }
-        return if (lines.isEmpty()) "Up to date" else lines.joinToString("\n")
+        return report
     }
 
-    /** What happened to the list of vaults (the PC's sync summary). */
+    /** Say what a sync did, after ``before``: a vault that failed in a dialog that stays, the rest in a message. */
+    private fun tell(account: OpenAccount, report: OpenAccount.SyncReport, before: String = "") {
+        if (open !== account) return                       // not over the lock screen
+        vaultListLines(report)
+        val others = SyncSummary.others(report)
+        if (report.failed.isNotEmpty()) syncTrouble = SyncTrouble(before.trim(), SyncSummary.failed(report), others)
+        else say(before + if (others.isEmpty()) "Up to date" else others.joinToString("\n"))
+    }
+
+    /** What happened to the list of vaults; the vault on screen may be one that was just removed. */
     private fun vaultListLines(report: OpenAccount.SyncReport): List<String> {
-        val v = report.vaultList ?: return emptyList()
-        // the vault on screen may be one that was just removed
         if (vaultId != ALL && open?.account?.vaultIds()?.contains(vaultId) != true) vaultId = open?.account?.personalId
-        return v.added.map { "New from the server: $it" } +
-            v.removed.map { "$it: no longer shared with you, so removed from this phone" } +
-            v.gone.map { "$it: deleted on another device, kept on this phone only (see Vaults)" } +
-            // Owner decision U (5.0): an owner's sync gives a vault not yet post-quantum for everyone a new key.
-            (if (report.upgraded.isEmpty()) emptyList() else
-                listOf("New post-quantum key for: " + report.upgraded.joinToString(", ")))
+        return SyncSummary.vaultList(report)
     }
 
     // ------------------------------------------------------------------ the sync server
@@ -653,7 +657,7 @@ class AppState(private val context: Context) {
             val first = if (outcome == "created") "Account created on the server" else if (editing)
                 "Sync settings changed" else "Connected to the server"
             try {
-                say(first + ". " + syncNow(account))
+                tell(account, syncNow(account), "$first. ")
             } catch (e: Exception) {
                 say("$first. Sync did not run yet: ${e.message}")
             }
