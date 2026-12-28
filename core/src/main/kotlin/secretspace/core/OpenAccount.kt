@@ -38,7 +38,9 @@ class OpenAccount(val account: Account) {
 
     class VaultInfo(val id: String, val name: String, val role: String, val canWrite: Boolean,
                     val shared: Boolean, val personal: Boolean, val goneFromServer: Boolean,
-                    val newerAppText: String)
+                    val newerAppText: String,
+                    /** A new key waits until the user has checked the members ([AccountSync.upgradeState]). */
+                    val checkMembers: Boolean = false)
 
     /** Read every vault from disk; returns the names of those that could not be read. */
     fun load(): List<String> {
@@ -61,7 +63,8 @@ class OpenAccount(val account: Account) {
         VaultInfo(id, file.name, account.vaultRole(id), account.canWrite(id),
             id != account.personalId && account.isShared(id), file.personal,
             account.vaultRecord(id)["gone_from_server"]?.toString() == "true",
-            if (account.needsNewerApp(id)) (if (needs.isNotEmpty()) "SecretSpace $needs or newer" else "a newer SecretSpace") else "")
+            if (account.needsNewerApp(id)) (if (needs.isNotEmpty()) "SecretSpace $needs or newer" else "a newer SecretSpace") else "",
+            account.vaultRecord(id).flag("check_members"))
     }
 
     // ------------------------------------------------------------------ reading
@@ -191,8 +194,19 @@ class OpenAccount(val account: Account) {
         return removed
     }
 
-    /** A vault deleted elsewhere and kept here goes back on the server at the next Sync. */
-    fun putVaultBack(vaultId: String) = AccountSync.putVaultBack(account, vaultId)
+    /**
+     * A vault not on the server and kept here goes (back) on it at the next
+     * Sync. Returns its id: a new one when the server has another vault under
+     * the old one.
+     */
+    fun putVaultBack(vaultId: String): String {
+        val id = AccountSync.putVaultBack(account, vaultId)
+        if (id != vaultId) {
+            data.remove(vaultId)
+            data[id] = account.vaultFile(id).load()
+        }
+        return id
+    }
 
     // ------------------------------------------------------------------ sharing (the PC's Members window)
     /** Why the vault cannot be shared now, or "". */
@@ -211,6 +225,17 @@ class OpenAccount(val account: Account) {
 
     /** Members -> Check: the fingerprint matched, so this phone trusts these keys from now on. */
     fun trust(keys: AccountSync.ContactKeys) = AccountSync.trustContact(account, keys, true)
+
+    /** The fingerprint matched and this person belongs in this vault: they may get its next key. */
+    fun confirmMember(vaultId: String, keys: AccountSync.ContactKeys) = AccountSync.confirmMember(account, vaultId, keys)
+
+    /** Every member was confirmed: the vault no longer asks; the next Sync gives it the key that waited, if one did. */
+    fun membersChecked(vaultId: String) =
+        account.markVault(vaultId, "check_members" to kotlinx.serialization.json.JsonPrimitive(false))
+
+    /** The other members with their fingerprints, for "Check the members of this vault". */
+    fun membersToCheck(vaultId: String): List<AccountSync.MemberToCheck> =
+        AccountSync.sharing(account) { AccountSync.membersToCheck(account, it, vaultId) }
 
     fun setRole(vaultId: String, username: String, role: String) {
         AccountSync.sharing(account) { it.putMember(vaultId, username, role) }
@@ -360,12 +385,13 @@ class OpenAccount(val account: Account) {
         val record = account.vaultRecord(vaultId)
         val role = account.vaultRole(vaultId)
         if (record.flag("gone_from_server")) {
-            return (if (role != AccountStore.ROLE_OWNER) "No longer shared with you, or deleted. Kept on this " +
-                "phone only, and no longer synced." else "Deleted on another device. Kept on this phone only, " +
-                "and no longer synced.") to true
+            return (if (record.flag("id_taken")) "Not on the server: it has another vault with this id. Kept on this " +
+                "phone only, and not synced." else "Not on the server any more. Kept on this phone only, and no " +
+                "longer synced.") to true
         }
         if (account.server == null) return "On this phone." to false
         if (record.flag("on_server")) {
+            if (record.flag("check_members")) return "Check the members of this vault. Its new key waits for that." to true
             val others = (record.int("members") ?: 1) - 1
             if (role != AccountStore.ROLE_OWNER) {
                 return "Shared with you — you are ${if (role == AccountStore.ROLE_EDITOR) "an editor" else "a reader"}." to false
@@ -452,6 +478,8 @@ class OpenAccount(val account: Account) {
         var vaultList: AccountSync.VaultChanges? = null
         /** The vaults that got a new, post-quantum key by themselves (owner decision U). */
         val upgraded = mutableListOf<String>()
+        /** The vaults whose new key waits until the user has checked their members. */
+        val toCheck = mutableListOf<String>()
         /** The vaults this sync left alone because of an error of their own; the others were synced. */
         val failed = mutableListOf<AccountSync.FailedVault>()
     }
@@ -519,6 +547,7 @@ class OpenAccount(val account: Account) {
             data[id] = merged
             report.upgraded += account.vaultFile(id).name
         }
+        report.toCheck += waiting.filter { account.vaultRecord(it).flag("check_members") }.map { account.vaultFile(it).name }
     }
 
     private fun syncOne(server: AccountServer, id: String, decide: (String, Merge.Result) -> Map<String, String>?,

@@ -99,6 +99,7 @@ fun Root(state: AppState) {
                     Screen.Settings -> SettingsScreen(state)
                     Screen.Vaults -> VaultsScreen(state)
                     is Screen.Members -> MembersScreen(state, screen.vaultId)
+                    is Screen.CheckMembers -> CheckMembersScreen(state, screen.vaultId, screen.remove, screen.newKey)
                     is Screen.Activity -> ActivityScreen(state, screen.vaultId)
                     Screen.NewPhrase -> NewPhraseScreen(state)
                     is Screen.Recover -> RecoverScreen(state, screen.username)

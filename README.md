@@ -92,7 +92,7 @@ on your own network. The iPhone app is a separate project.
 | 15. The finishing round: the 2FA code behind the master password, the shared mark, lint clean | done (0.12.0) |
 | 16. A removed member keeps no copy; Share in the vault menu too | done (0.13.0) |
 | 16a. Download goes straight to the APK, not to the release page | done (0.13.1) |
-| 16b. A removed vault put back by 0.12 no longer blocks Sync (it is deleted); Put back only for your own vaults | done (0.13.2) |
+| 16b. A removed vault put back by 0.12 no longer blocks Sync (it was deleted; from 5.4.0 it is kept and marked); Put back only for your own vaults | done (0.13.2) |
 | 16c. Removed from a shared vault? It goes right after unlock, every time, not at the next Sync | done (0.13.3) |
 | 17. 1.0.0: the first stable release, after the owner's test on a real phone (30 Nov 2026) | done (1.0.0) |
 | 18. Post-quantum protection, step 1: the switch, hybrid vault keys, the Members marks, Upgrade to post-quantum | done (1.1.0) |
@@ -142,6 +142,32 @@ minutes at most (or for the time you set, if that is longer).
 
 **Keyboards** are asked not to learn from any field of the app and to suggest
 and correct nothing. It is a request: a keyboard can ignore it.
+
+**The server is trusted with less.** It keeps the list of a vault's members
+and answers what the phone asks, so the phone now checks more of it:
+
+- **A new vault key goes only to people you confirmed for that vault** on this
+  phone, by their fingerprint: when you share it with them, or in **Check the
+  members of this vault**. Knowing somebody from another vault is not enough.
+  A key change that happens by itself waits until every other member is
+  confirmed; the vault then says so in *Vaults*. A vault you shared before
+  5.4.0 needs this check once. Until now a server could add a member of its
+  own making and be given the next key.
+- **An answer about another name than the one asked for is refused,** and a
+  vault id that is not written as one is left out.
+- **A vault you made or ever owned is never deleted here** because the server
+  stops listing it, says you are only a member now, or has another vault with
+  its id. It stays, marked *Not on the server any more*, and you decide:
+  **Put it on the server again** or **Delete here**.
+- **An old vault key does not come back.** The phone remembers which keys a
+  vault has had, also after the vault is gone.
+- **A sync that replaces an entry keeps the replaced version** in the entry's
+  history, so an old copy handed out by the server takes no password away.
+- **The recovery copy is signed** by the account. A copy from the server
+  without a signature (servers and apps before 5.4) is taken, but the one from
+  before is kept beside it and the 12 words are tried on both.
+- **Answers have a size limit, and a redirect is not followed:** your login
+  goes only to the address you entered.
 
 ## New in 5.1.12: one vault no longer stops the others
 
@@ -494,7 +520,8 @@ nothing).
   the sync.
 - **Your vaults upgrade themselves.** A vault you own whose key is still
   wrapped the classic way for someone gets a new, post-quantum key at your
-  sync by itself, once every member has post-quantum keys: the same as
+  sync by itself, once every member has post-quantum keys and *(from 5.4.0)*
+  is confirmed for that vault on this phone: the same as
   **Change key**, and the sync summary names it (*New post-quantum key
   for: …*). The *Upgrade to post-quantum* card in *Members* is gone.
 - **Signatures are required.** A vault key signed by someone whose
@@ -684,9 +711,9 @@ screen uses a colour of its own.
   where it lives; make one (it goes on the server at the next Sync), rename
   one you own, delete one (on the server first, so it disappears from your
   other devices; for every member if it is shared) or leave one someone
-  shared with you, both confirmed with the master password. A vault deleted
-  on another device is kept here, marked and not synced, until you delete
-  it here too or put it back. A vault on the account's server shows its
+  shared with you, both confirmed with the master password. A vault of yours
+  that is no longer on the server is kept here, marked and not synced, until
+  you delete it here too or put it on the server again. A vault on the account's server shows its
   short id under its status, *Vault ID  4c7f7ed9*, as the server's admin
   page lists it; tap or long-press it to copy the whole id.
 - **Sharing** (Vaults → Share, or ⋮ → Share on the vault you are in; Members on a vault shared with you), as
@@ -700,10 +727,11 @@ screen uses a colour of its own.
   right after the next unlock — the app asks the server every time, it is
   not a setting — and says *No longer shared with you, so removed from this
   device*; nothing else is synced by that check, and if the server cannot be
-  reached nothing changes and nothing is said. One you own is kept, and only
-  that one can be put back); **Change key**; **Check** a member whose fingerprint
-  this phone has not compared yet. The vault key reaches a member only
-  wrapped to their own key, signed by yours.
+  reached nothing changes and nothing is said. One you own or ever owned is
+  kept, and only that one can be put back); **Change key**; **Check** a member
+  you have not confirmed for this vault on this phone: they get no new key
+  until you do *(5.4.0)*. The vault key reaches a member only wrapped to their
+  own key, signed by yours.
 - **Activity** (menu → Activity, or Vaults → Activity), as the PC's Activity
   window: who changed what in a vault, newest first, in the PC's words
   (*dave changed the password of “Mail”*), each line's signature checked
@@ -782,6 +810,9 @@ cryptography, sync), tested on a PC without a phone.
   the change log and moves: 169 merges and each way of settling them, with
   the clock and fresh ids replaced by counters on both sides so that every
   byte can be compared.
+- `HostileServerTest` plays a dishonest server, made up in memory: invented
+  members, answers about somebody else, old keys, vaults that vanish, junk
+  instead of a recovery copy, redirects and endless replies *(5.4.0)*.
 - `tools/check_on_pc.py` goes the other way: the PC's code opens what the
   Kotlin code made.
 - **Post-quantum** (1.1): `make_vectors.py` also takes the PC's own

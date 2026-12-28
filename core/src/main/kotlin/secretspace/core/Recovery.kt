@@ -50,17 +50,21 @@ object Recovery {
                     "login_key" to JsonPrimitive(ac.b64(loginKey)),
                     "keyset" to JsonPrimitive(sealedKeyset),
                     "recovery" to JsonPrimitive(sealedRecovery),
+                    "recovery_sig" to JsonPrimitive(ac.signRecovery(opened.keyset, username, sealedRecovery)),
                 )))
                 // The server holds the new keys; this phone takes them from there as a sign-in does.
-                return try {
+                val account = try {
                     AccountSync.signIn(store, url, ca, username, password, secretKeyText).account
                 } catch (e: Exception) {
                     throw SyncError("The account was recovered on the server, but this phone could not sign in " +
                         "afterwards (${e.message}). Use “Sign in from a server” with the new master password " +
                         "and the new Emergency Kit.")
                 }
+                // Made here, whether or not the server keeps its signature: the copy of the old phrase goes.
+                account.setRecovery(sealedRecovery)
+                return account
             }
-            store.replaceKeys(username, sealedKeyset, sealedRecovery, secret, password)
+            store.replaceKeys(username, sealedKeyset, sealedRecovery, secret, password, opened.keyset)
             return store.unlock(username, password)
         }
     }
@@ -75,11 +79,11 @@ object Recovery {
         var name = username.trim()
         require(name.isNotEmpty()) { "Enter the account name." }
         ac.phraseToEntropy(phrase)                                 // typos first, offline
-        val sealed: String
+        val sealed: String?
         val server: JsonObject?
         val local: Boolean
         if (store.accountExists(name)) {
-            sealed = store.readRecoveryCopy(name)
+            sealed = null                                          // this phone's own (recoverHere)
             server = store.readAnyInfo(name).obj("server")?.takeIf { !it.text("url").isNullOrEmpty() }
             local = true
         } else {
@@ -100,7 +104,7 @@ object Recovery {
             local = false
         }
         val keyset = try {
-            ac.recoverAccount(name, phrase, sealed)
+            if (sealed == null) store.recoverHere(name, phrase) else ac.recoverAccount(name, phrase, sealed)
         } catch (e: CryptoError) {
             if (!(local && server != null)) throw e
             // The phrase may have been changed on another device: the server has the newest copy.
@@ -142,7 +146,7 @@ object Recovery {
                         "The server cannot take a new recovery phrase yet: it needs SecretSpace Server 2.0.0 or " +
                             "newer. Nothing was changed.",
                     )
-                    remote.putRecovery(sealed)
+                    remote.putRecovery(sealed, ac.signRecovery(account.keyset, account.username, sealed))
                 } finally {
                     remote.logout()
                 }

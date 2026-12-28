@@ -42,12 +42,13 @@ private val WRAP_LABELS = mapOf("pq" to "post-quantum", "classic" to "classic")
 /**
  * The line under a member's name (the PC's sharing_ui.member_detail): role,
  * how their copy of the key is wrapped (when known), and whether the
- * fingerprint was checked.
+ * fingerprint was checked. ``owner``: for an owner of the vault it says who
+ * is not confirmed for it, so gets no new key.
  */
-fun memberDetail(m: AccountSync.Member): String {
+fun memberDetail(m: AccountSync.Member, owner: Boolean = false): String {
     val parts = mutableListOf(roleLabel(m.role))
     WRAP_LABELS[m.wrap]?.let { parts += it }
-    if (!m.me) parts += if (m.verified) "fingerprint checked on this phone" else "fingerprint not checked on this phone"
+    if (!m.me) parts += if (owner && !m.confirmed) "not confirmed for this vault" else if (m.verified) "fingerprint checked on this phone" else "fingerprint not checked on this phone"
     return parts.joinToString("  ·  ")
 }
 
@@ -85,6 +86,9 @@ fun MembersScreen(state: AppState, vaultId: String) {
         members = withContext(Dispatchers.IO) { work(); open.members(vaultId) }
     }
 
+    /** Is somebody who stays not confirmed for this vault? Then a new key waits for that ("Check the members"). */
+    fun unconfirmed(leaving: String? = null) = members.orEmpty().any { !it.me && !it.confirmed && it.username != leaving }
+
     // Once, and after a sync that still runs.
     var asked by remember(vaultId) { mutableStateOf(false) }
     LaunchedEffect(vaultId, state.busy == null) {
@@ -116,11 +120,15 @@ fun MembersScreen(state: AppState, vaultId: String) {
                 SectionLabel(if (list.size == 1) "1 member" else "${list.size} members")
                 list.forEach { m ->
                     MemberCard(m, owner, check = {
+                        if (owner) state.screen = Screen.CheckMembers(vaultId) else
                         state.run("Asking the server for ${m.username}'s keys…") {
                             val keys = withContext(Dispatchers.IO) { open.lookUp(m.username) }
                             ask = MemberAsk.Fingerprint(keys, null)
                         }
-                    }, role = { ask = MemberAsk.Role(m.username, m.role) }, remove = { ask = MemberAsk.Remove(m.username) })
+                    }, role = { ask = MemberAsk.Role(m.username, m.role) }, remove = {
+                        if (unconfirmed(m.username)) state.screen = Screen.CheckMembers(vaultId, m.username)
+                        else ask = MemberAsk.Remove(m.username)
+                    })
                     Gap(Sp.s)
                 }
             }
@@ -128,18 +136,13 @@ fun MembersScreen(state: AppState, vaultId: String) {
                 Gap()
                 MainButton("Add a person", { ask = MemberAsk.Add }, Modifier.fillMaxWidth(), enabled = state.busy == null)
                 Gap(Sp.s)
-                QuietButton("Change key", { ask = MemberAsk.ChangeKey }, Modifier.fillMaxWidth(), enabled = state.busy == null)
+                QuietButton("Change key", {
+                    if (unconfirmed()) state.screen = Screen.CheckMembers(vaultId, newKey = true) else ask = MemberAsk.ChangeKey
+                }, Modifier.fillMaxWidth(), enabled = state.busy == null)
                 Gap(Sp.xs)
                 Muted("Change key gives the vault a new key without removing anyone.", style = Type.caption)
             }
         }
-    }
-
-    /** The members who stay and whose keys were never compared here (the PC's ``unchecked``). */
-    fun unchecked(leaving: String? = null): String {
-        val names = members.orEmpty().filter { !it.me && !it.verified && it.username != leaving }.map { it.username }
-        return if (names.isEmpty()) "" else "\n\nNot checked on this phone: ${names.joinToString(", ")}. The new key " +
-            "goes to the keys the server gives for them. Compare fingerprints first (Check) if you can."
     }
 
     when (val q = ask) {
@@ -168,14 +171,13 @@ fun MembersScreen(state: AppState, vaultId: String) {
         is MemberAsk.Remove -> ConfirmDialog("Remove ${q.username}", "Remove ${q.username} from “$name”?\n\nThe vault " +
             "gets a new key in the same step, so they can open nothing that is written from now on, and their " +
             "devices delete their copy of the vault when they next sync. What they have already seen they may have " +
-            "noted down: change those passwords if it matters.\n\nThe vault is synced first." +
-            unchecked(q.username), "Remove", danger = true, { ask = null }) {
+            "noted down: change those passwords if it matters.\n\nThe vault is synced first.", "Remove", danger = true, { ask = null }) {
             ask = null
             step("Removing ${q.username} and changing the key…") { open.changeKey(vaultId, listOf(q.username)) }
         }
         MemberAsk.ChangeKey -> ConfirmDialog("Change the vault's key", "Give “$name” a new key?\n\nEvery member gets " +
             "it with their next sync. Worth doing after someone left the vault, or if a device that had it was lost. " +
-            "The vault is synced first." + unchecked(), "Change key", danger = false, { ask = null }) {
+            "The vault is synced first.", "Change key", danger = false, { ask = null }) {
             ask = null
             step("Changing the key…") { open.changeKey(vaultId) }
         }
@@ -190,11 +192,12 @@ private fun MemberCard(m: AccountSync.Member, owner: Boolean, check: () -> Unit,
             Spacer(Modifier.width(Sp.m))
             Column(Modifier.weight(1f)) {
                 Text(m.username + if (m.me) "  (you)" else "", style = Type.bodyBold, color = Look.c.text)
-                Text(memberDetail(m), style = Type.small, color = if (!m.me && !m.verified) Look.c.warn else Look.c.muted)
+                val open = !m.me && (!m.verified || (owner && !m.confirmed))
+                Text(memberDetail(m, owner), style = Type.small, color = if (open) Look.c.warn else Look.c.muted)
             }
         }
         if (!m.me && (!m.verified || owner)) Row(Modifier.fillMaxWidth()) {
-            if (!m.verified) LinkButton("Check", check)
+            if (!m.verified || (owner && !m.confirmed)) LinkButton("Check", check)
             if (owner) {
                 LinkButton("Change role", role)
                 LinkButton("Remove", remove, muted = true)

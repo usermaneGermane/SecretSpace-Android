@@ -129,9 +129,15 @@ object Merge {
             merged += entry
         }
 
-        fun joined(chosen: Obj, l: Obj, r: Obj): Obj {
+        /**
+         * ``chosen``'s fields with both sides' history, and with ``replaced``
+         * (this phone's version that gives way) in it: a server that hands out
+         * an old copy of the vault must not take the newest password away.
+         */
+        fun joined(chosen: Obj, l: Obj, r: Obj, replaced: Obj? = null): Obj {
             val out: Obj = LinkedHashMap(chosen)
             Entries.mergeHistory(out, l, r)
+            if (replaced != null) Entries.keepVersion(out, replaced)
             val signature = Entries.historySignature(out)
             if (signature != Entries.historySignature(l)) bump("history_in")
             if (signature != Entries.historySignature(r)) bump("history_out")
@@ -171,7 +177,7 @@ object Merge {
                     bump("unchanged")
                 }
                 b == null -> conflicts += Conflict(id, null, l, r, "edit")
-                same(l, b) -> takeRemote(joined(r, l, r), l)
+                same(l, b) -> takeRemote(joined(r, l, r, replaced = l), l)
                 same(r, b) -> keepLocal(joined(l, l, r))
                 else -> conflicts += Conflict(id, b, l, r, if (isArchived(l) != isArchived(r)) "archive" else "edit")
             }

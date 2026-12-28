@@ -10,6 +10,12 @@ Every released version of SecretSpace-Android, newest first. Built from the [Git
 - **Master password again** before a plain-text export, the Emergency Kit and a new recovery phrase.
 - **Lock and wrong-password delay** go by the phone's running time, not by the date. A file picker holds the lock off for three minutes at most.
 - **Keyboards** are asked not to learn from any field and to suggest nothing.
+- **Sharing:** a new vault key goes only to members you confirmed for that vault on this phone (*Check the members of this vault*). A vault shared before 5.4.0 needs this check once.
+- **Your own vaults are never deleted because of what the server says.** One that is no longer there stays, marked; put it on the server again or delete it here.
+- **Old vault keys are refused**, answers about another name too, and vault ids that are not written as one.
+- **Entries:** a version replaced by a sync stays in the entry's history.
+- **Recovery copy:** signed by the account; one without a signature no longer replaces the copy on the phone, both are kept.
+- **Server replies** have a size limit and redirects are not followed.
 - **Corrected in the README:** from Android 11 on, a fingerprint added to the phone later opens SecretSpace too.
 
 ## [5.1.12](https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v5.1.12) - 2026-12-27

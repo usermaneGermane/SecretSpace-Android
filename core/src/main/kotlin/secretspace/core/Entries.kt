@@ -189,6 +189,22 @@ object Entries {
         return normalizeHistory(entry)
     }
 
+    /**
+     * ``entry`` replaces ``old`` in a sync: keep ``old`` as an earlier
+     * version, unless the history has it (an edit made on another device
+     * recorded it). Not when the history was cleared since: that is
+     * somebody's wish (vault.keep_version).
+     */
+    fun keepVersion(entry: Obj, old: Map<String, Any?>): Boolean {
+        if (text(entry, "history_cleared_at") > text(old, "history_cleared_at")) return false
+        val was = contentKey(snapshot(old))
+        if (was == contentKey(snapshot(entry)) ||
+            (asList(entry["history"]) ?: emptyList()).mapNotNull { asObj(it) }.any { contentKey(snapshot(it)) == was }
+        ) return false
+        addRevision(entry, old, changedFields(old, entry))
+        return true
+    }
+
     /** The union of ``target``'s history and the others', in place; the latest clear wins. */
     fun mergeHistory(target: Obj, vararg others: Map<String, Any?>?): Obj {
         val pool = (asList(target["history"]) ?: emptyList<Any?>()).toMutableList()

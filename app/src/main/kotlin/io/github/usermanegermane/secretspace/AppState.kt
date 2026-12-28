@@ -50,6 +50,8 @@ sealed interface Screen {
     data object Settings : Screen
     data object Vaults : Screen
     data class Members(val vaultId: String) : Screen
+    /** "Check the members of this vault"; ``remove``: who was to go, or null; ``newKey``: a Change key waits for it. */
+    data class CheckMembers(val vaultId: String, val remove: String? = null, val newKey: Boolean = false) : Screen
     data class Activity(val vaultId: String) : Screen
     data object NewPhrase : Screen
     data class Recover(val username: String) : Screen

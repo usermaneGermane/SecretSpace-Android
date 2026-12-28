@@ -26,6 +26,10 @@ class SyncSummaryTest {
 
     @Test fun whatWaitsIsNotComplete() {
         assertFalse(SyncSummary.complete(OpenAccount.SyncReport().also { it.leftForLater += "Home" }))
+        // 5.4.0: a vault whose new key waits for its members to be checked is said, and is no failure
+        val waits = OpenAccount.SyncReport().also { it.toCheck += "Home"; it.vaultList = secretspace.core.AccountSync.VaultChanges() }
+        assertEquals(listOf("Home: check its members, then it gets its new key (see Vaults)"), SyncSummary.others(waits))
+        assertTrue(SyncSummary.complete(waits))
         assertFalse(SyncSummary.complete(OpenAccount.SyncReport().also { it.tooNew += "Home" }))
         assertTrue(SyncSummary.complete(OpenAccount.SyncReport().also { it.changes += "Home: 1 new" }))
     }
