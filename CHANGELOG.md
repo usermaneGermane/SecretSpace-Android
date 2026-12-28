@@ -15,6 +15,7 @@ Every released version of SecretSpace-Android, newest first. Built from the [Git
 - **Old vault keys are refused**, answers about another name too, and vault ids that are not written as one.
 - **Entries:** a version replaced by a sync stays in the entry's history.
 - **Recovery copy:** signed by the account; one without a signature no longer replaces the copy on the phone, both are kept.
+- **The fingerprint is asked for only when you press *Unlock with fingerprint*.** Until now the app asked at once, before you could pick the account.
 - **Server replies** have a size limit and redirects are not followed.
 - **Corrected in the README:** from Android 11 on, a fingerprint added to the phone later opens SecretSpace too.
 

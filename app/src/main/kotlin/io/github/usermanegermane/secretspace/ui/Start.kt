@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,16 +32,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.currentStateAsState
 import io.github.usermanegermane.secretspace.AppState
 import io.github.usermanegermane.secretspace.Biometric
 import io.github.usermanegermane.secretspace.R
@@ -94,20 +89,6 @@ fun UnlockScreen(state: AppState, username: String) {
         Biometric.unlock(activity, chosen, { pw -> state.away = false; state.unlockWithFingerprint(chosen, pw) },
             { why -> state.away = false; if (why != null) state.say(why) })
     }
-    // Ask at once, as the PC does with Windows Hello -- also right after the app starts, once the
-    // app is in front (resumed). Once per appearance and account: a cancel (or the prompt's own
-    // pausing of the app) does not ask again; the button and the password stay there instead.
-    val phase by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val inFront = phase.isAtLeast(Lifecycle.State.RESUMED)
-    var askedFor by remember { mutableStateOf<String?>(null) }
-    val idle = state.busy == null
-    LaunchedEffect(chosen, inFront, idle) {
-        if (!inFront || askedFor == chosen || !idle) return@LaunchedEffect
-        if (Biometric.canOpen(activity, chosen)) {
-            askedFor = chosen
-            withFingerprint()
-        }
-    }
     LoginCard("Welcome back", if (accounts.size > 1) "Pick your account and enter its master password."
         else "Enter the master password of “$chosen”.") {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -124,6 +105,7 @@ fun UnlockScreen(state: AppState, username: String) {
         Gap(Sp.m)
         MainButton("Unlock $chosen", { state.unlock(chosen, password, kit.ifBlank { null }) { needsKit = true } },
             Modifier.fillMaxWidth(), enabled = state.busy == null && password.isNotEmpty())
+        // Only when pressed: with several accounts the phone cannot know which one is meant.
         if (fingerprint) {
             Gap(Sp.s)
             QuietButton("Unlock with fingerprint", { withFingerprint() }, Modifier.fillMaxWidth(), enabled = state.busy == null)
