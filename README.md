@@ -44,10 +44,11 @@ change, so check each project's own website before you choose.
 ## In more detail
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 5.1.12: everything the PC app
+a password manager with its own sync server. **Version 5.4.0: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 5.1.12: [one vault no longer stops the sync of the others](#new-in-5112-one-vault-no-longer-stops-the-others);
+apps. New in 5.4.0: [security fixes](#new-in-540-security-fixes);
+in 5.1.12: [one vault no longer stops the sync of the others](#new-in-5112-one-vault-no-longer-stops-the-others);
 in 5.1.11: [the top buttons stay free during a sync](#new-in-5111-the-top-buttons-stay-free-during-a-sync);
 in 5.1.10: [servers on your own network, on Android 17](#new-in-5110-servers-on-your-own-network-on-android-17);
 in 5.1.9: [nothing saved for https on an http page](#new-in-519-nothing-saved-for-https-on-an-http-page);
@@ -109,6 +110,7 @@ on your own network. The iPhone app is a separate project.
 | 29. Vault and contact names in `account.json` are sealed; autofill by the saved host and its subdomains only, with the Public Suffix List | done (5.1.8) |
 | 30. Autofill on an `http://` page offers only entries saved for `http://`, as on the PC | done (5.1.9) |
 | 31. Android 17: the permission to reach a server on the local network, asked for when it is needed | done (5.1.10) |
+| 32. The fixes of the security review: a server cannot add members, delete your vaults or bring old keys back; autofill believes only checked browsers | done (5.4.0) |
 
 ## New in 5.4.0: security fixes
 

@@ -27,7 +27,7 @@ enum class AppTrust {
  *   https://www.gstatic.com/gpm-passkeys-privileged-apps/apps.json, which
  *   https://developer.android.com/identity/sign-in/credential-provider
  *   offers to other password managers; only its browsers, and never a
- *   "userdebug" (test) certificate;
+ *   "userdebug" (test) certificate or a ".debug" app: a test key can be anybody's;
  * - for Fennec F-Droid, Cromite, IronFox and Iceraven, Bitwarden's
  *   app/src/main/assets/fido2_privileged_community.json
  *   (https://github.com/bitwarden/android).
@@ -54,7 +54,6 @@ com.chrome.dev 9044ee5fee4bbc5e21dd44665431c4eb1f1f71a32716a0bc927bcbb39233cabf 
 com.cloudmosa.puffinSecureBrowser aafe32672a42c065160640a090de41a5988eccdd0dbeb25c6dd0d301a6fd27f0
 com.ddu.browser.oversea c747d67ebab11a94e59adbaa1da633d05d79a9c41ed7f47594594dbb7fac7369
 com.duckduckgo.mobile.android bb7bb31c573c46a1da7fc5c528a6acf432108456feec50810c7f33694eb3d2d4
-com.duckduckgo.mobile.android.debug c4f09e2bd725adf5ad920ba2802766ac164ac153b3ea9e0848b0579837f76a29
 com.heytap.browser b29aa0bbdc9fd9def55dc56ea7d74576d5846cbcf5e5abd305e2d9319e4f42ae aff8a749cf0e7d754465d0fbfa7b8d0c645e225c10c6e232ada0d9748836b8e5 a8fea4cafb9332da26b8e6810817c1da90a5030e35a60a79e06c9097aac6a442
 com.keepbrowser 45ebe2617453f556369eec39bd3864acc07a0ba7395a21161f021ea8a9133df1
 com.microsoft.emmx 01e1999710a82c2749b4d50c445dc85d670b6136089d0a766a73827c82a1eac9

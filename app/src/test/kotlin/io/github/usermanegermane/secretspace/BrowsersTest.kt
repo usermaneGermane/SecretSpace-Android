@@ -32,6 +32,8 @@ class BrowsersTest {
         }
         // the certificate Android's emulator images sign Chrome with is anybody's
         assertTrue(Browsers.KNOWN.values.none { "1975b2f17177bc89a5dff31f9e64a6cae281a53dc1d1d59b1d147fe1c82afa00" in it })
+        // and so can be the key of a debug build
+        assertTrue(Browsers.KNOWN.keys.none { it.endsWith(".debug") })
     }
 
     @Test fun theWindowSaysWhoAsksAndWhyNothingIsSuggested() {

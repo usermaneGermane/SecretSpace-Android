@@ -2,7 +2,7 @@
 
 Every released version of SecretSpace-Android, newest first. Built from the [GitHub releases](https://github.com/usermaneGermane/SecretSpace-Android/releases). Download, install and checksum notes are left out: they are on each release page. Pre-releases (test versions) are marked.
 
-## 5.4.0 - not released yet
+## [5.4.0](https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v5.4.0) - 2026-12-28
 
 **SecretSpace for Android 5.4.0:** security fixes.
 
@@ -17,6 +17,10 @@ Every released version of SecretSpace-Android, newest first. Built from the [Git
 - **Recovery copy:** signed by the account; one without a signature no longer replaces the copy on the phone, both are kept.
 - **Server replies** have a size limit and redirects are not followed.
 - **Corrected in the README:** from Android 11 on, a fingerprint added to the phone later opens SecretSpace too.
+
+No change to the vault format or the encryption.
+
+**Works with** SecretSpace server 5.0, 5.1 and 5.4, and every 5.x app. Update the server to 5.4.0 too: some of the fixes are there.
 
 ## [5.1.12](https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v5.1.12) - 2026-12-27
 
