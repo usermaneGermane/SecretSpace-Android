@@ -290,6 +290,8 @@ class HostileServerTest {
         assertContains(assertFailsWith<SyncError> { alice.lookUp("bob") }.message!!, "answered about “bobx”")
         assertFailsWith<SyncError> { alice.changeKey(team) }
         assertEquals(0, world.rotated)
+        // nor does a sign-in take another name than the one typed
+        assertFailsWith<SyncError> { AccountSync.sameName("bob", JsonObject(mapOf("username" to JsonPrimitive("bobx")))) }
     }
 
     /** Pins are found under the asked name in any letter case, as the server finds the account. */

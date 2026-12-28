@@ -255,6 +255,16 @@ object AccountSync {
         val fingerprintV2: Boolean get() = mlkemPublic != null && mldsaPublic != null
     }
 
+    /** The name in a reply, as the server spells it: it must be the one asked for, in any letter case. */
+    internal fun sameName(asked: String, reply: JsonObject): String {
+        val name = reply.text("username")?.takeIf { it.isNotEmpty() } ?: asked
+        if (name.lowercase() != asked.lowercase()) throw SyncError(
+            "The server was asked for “$asked” and answered about “${name.take(64)}”. Nothing was changed. Do not " +
+                "trust this server with shared vaults.",
+        )
+        return name
+    }
+
     /**
      * Another account's keys from the server, set against what this device saw
      * before. The reply must be about the name asked for: a server that answers
@@ -263,11 +273,7 @@ object AccountSync {
      */
     fun lookupContact(account: Account, server: AccountServer, username: String): ContactKeys {
         val reply = server.publicKeys(username)
-        val name = reply.text("username")?.takeIf { it.isNotEmpty() } ?: username
-        if (name.lowercase() != username.lowercase()) throw SyncError(      // (the server ignores the case)
-            "The server was asked for “$username” and answered about “${name.take(64)}”. Nothing was changed. Do not " +
-                "trust this server with shared vaults.",
-        )
+        val name = sameName(username, reply)
         val public = try { ac.unb64(reply.text("public_key"), "key") } catch (e: CryptoError) { null }
         val signing = try { ac.unb64(reply.text("signing_key") ?: "", "key") } catch (e: CryptoError) { null }
         if (public == null || signing == null || public.size != 32) {
@@ -1180,7 +1186,7 @@ object AccountSync {
         val server = AccountServer(url, caFile)
         server.checkApi()
         val pre = server.prelogin(username)
-        val name = pre.text("username")?.takeIf { it.isNotEmpty() } ?: username
+        val name = sameName(username, pre)
 
         val secret = when {
             !secretKeyText.isNullOrBlank() -> ac.parseSecretKey(secretKeyText)
