@@ -67,6 +67,23 @@ fun VaultsScreen(state: AppState) {
                     Text(status, style = Type.small, color = if (warning) Look.c.warn else Look.c.muted)
                     val serverId = open.account.serverVaultId(v.id)
                     if (serverId.isNotEmpty()) VaultIdLine(state, serverId)     // local-only vaults show no id
+                    if (v.checkMembers) {
+                        Gap(Sp.s)
+                        MainButton("Check the members", { state.screen = Screen.CheckMembers(v.id) }, Modifier.fillMaxWidth(),
+                            enabled = state.busy == null)
+                    }
+                    // Kept here because the server does not have it (any more): the user decides.
+                    if (v.goneFromServer) {
+                        Gap(Sp.s)
+                        MainButton("Put it on the server again", {
+                            state.change("Saving…") { o ->
+                                val id = o.putVaultBack(v.id)
+                                if (state.vaultId == v.id) state.vaultId = id
+                                state.say(if (o.account.server != null) "“${v.name}” goes on the server again at " +
+                                    "the next Sync" else "“${v.name}” is this phone's again")
+                            }
+                        }, Modifier.fillMaxWidth(), enabled = state.busy == null)
+                    }
                     FlowRow(Modifier.fillMaxWidth()) {
                         LinkButton("Open", { state.vaultId = v.id; state.screen = Screen.Vault })
                         LinkButton("Activity", { state.screen = Screen.Activity(v.id) })
@@ -75,17 +92,8 @@ fun VaultsScreen(state: AppState) {
                             val why = open.whyNotShare(v.id)
                             if (why.isEmpty()) state.screen = Screen.Members(v.id) else state.say(why)
                         })
-                        if (!v.personal && owner && !warning) LinkButton("Rename", { ask = VaultAsk.Rename(v.id, v.name) })
-                        // Only an owner's copy is put back: someone else's vault still on the server would be
-                        // refused there, and a removed member keeps nothing (owner, 2026-11-29).
-                        if (warning && owner) LinkButton("Put back", {
-                            state.change("Saving…") { o ->
-                                o.putVaultBack(v.id)
-                                state.say(if (o.account.server != null) "“${v.name}” goes on the server again at " +
-                                    "the next Sync" else "“${v.name}” is this phone's again")
-                            }
-                        })
-                        if (!v.personal) LinkButton(if (leaves(open, v.id)) "Leave" else "Delete",
+                        if (!v.personal && owner && !v.goneFromServer) LinkButton("Rename", { ask = VaultAsk.Rename(v.id, v.name) })
+                        if (!v.personal) LinkButton(if (leaves(open, v.id)) "Leave" else if (v.goneFromServer) "Delete here" else "Delete",
                             { ask = VaultAsk.Delete(v.id, v.name) }, muted = true)
                     }
                 }

@@ -12,6 +12,7 @@ import secretspace.core.Disk.text
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -47,6 +48,14 @@ class LoginFailed(message: String) : SyncError(message) {
 }
 class KeyNotTrusted(message: String) : SyncError(message)
 class KeyChanged(message: String) : SyncError(message)
+/**
+ * A new vault key was to go to members this user never gave access to on
+ * this phone, nor confirmed ([Account.confirmedMembers]). Nothing was
+ * changed; ``names`` says who, for the user to confirm or remove.
+ */
+class MembersNotConfirmed(val names: List<String>) : SyncError(
+    "Check the members of this vault first. Not confirmed on this phone: ${names.joinToString(", ")}. Nothing was changed.",
+)
 class NeedsNewerApp(message: String) : SyncError(message)
 
 /**
@@ -92,6 +101,35 @@ open class AccountServer(url: String, private val caFile: String = "", private v
         const val CLIENT_HEADER = "X-SecretSpace-Client"
         /** Calls that are not made with the session (or that end it): a 401 on them is an answer, not an expired login. */
         val NO_RELOGIN = listOf("/v2/login", "/v2/logout", "/v2/prelogin/", "/v2/recovery")
+
+        /**
+         * The most this app reads of one reply, so that no server can fill its
+         * memory. A vault: what a server takes for one (8 MiB) with base64 and
+         * JSON around it. Everything else is far smaller.
+         */
+        const val MAX_REPLY = 4 * 1024 * 1024
+        const val MAX_VAULT_REPLY = 8 * 1024 * 1024 * 4 / 3 + 64 * 1024
+        private val VAULT_PATH = Regex("/v2/vaults/[^/]+")
+
+        /** How many bytes the reply to this call may have. */
+        internal fun replyLimit(method: String, path: String): Int =
+            if (method == "GET" && VAULT_PATH.matches(path.substringBefore('?'))) MAX_VAULT_REPLY else MAX_REPLY
+
+        /** All of ``stream``, never past ``limit``: what the reply says about its own length is not believed. */
+        internal fun readReply(stream: InputStream, limit: Int): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            val part = ByteArray(64 * 1024)
+            while (true) {
+                val n = stream.read(part, 0, minOf(part.size, limit + 1 - out.size()))
+                if (n < 0) return out.toByteArray()
+                out.write(part, 0, n)
+                if (out.size() > limit) throw SyncError("The server's answer is far larger than it can be. It was " +
+                    "not read, and nothing was changed.")
+            }
+        }
+
+        const val REDIRECTED = "The server sent this app on to another address. SecretSpace does not follow, so that " +
+            "your login goes to no other server. If the server has moved, enter its new address in Settings → Sync server."
 
         /** A server that is not there is known after this, not after the time an answer may take. */
         const val CONNECT_MS = 10_000
@@ -146,7 +184,7 @@ open class AccountServer(url: String, private val caFile: String = "", private v
     }
 
     private val tls: SSLContext? by lazy {
-        if (!this.url.startsWith("https://") || caFile.isEmpty()) return@lazy null
+        if (!this.url.startsWith("https://", ignoreCase = true) || caFile.isEmpty()) return@lazy null
         // A private server has a self-signed certificate: trust exactly that one.
         val certs = try {
             File(caFile).inputStream().use { CertificateFactory.getInstance("X.509").generateCertificates(it) }
@@ -234,8 +272,9 @@ open class AccountServer(url: String, private val caFile: String = "", private v
                 connection.outputStream.use { it.write(raw) }
             }
             val status = connection.responseCode
+            if (status in 300..399) throw SyncError(REDIRECTED)      // no SecretSpace server sends one
             val stream = if (status < 400) connection.inputStream else connection.errorStream
-            val text = stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+            val text = stream?.use { readReply(it, replyLimit(method, path)).toString(Charsets.UTF_8) } ?: ""
             // The answer was read to its end and closed: the connection goes
             // back to the pool for the next call, not shut (5.1.4).
             finished = true
@@ -366,8 +405,9 @@ open class AccountServer(url: String, private val caFile: String = "", private v
     /** The same keys under a new password and phrase, proven with the recovery proof. */
     fun recover(body: JsonObject): JsonObject = request("POST", "/v2/recovery", body)
 
-    fun putRecovery(sealedRecovery: String) {
-        request("PUT", "/v2/me/recovery", obj("recovery" to sealedRecovery))
+    /** A new recovery copy with the account's signature on it (a server before 5.4 does not keep the signature). */
+    fun putRecovery(sealedRecovery: String, signature: String) {
+        request("PUT", "/v2/me/recovery", obj("recovery" to sealedRecovery, "recovery_sig" to signature))
     }
 
     open fun publicKeys(username: String) = request("GET", "/v2/accounts/" + quote(username) + "/public-key")

@@ -15,6 +15,20 @@
     <!-- Unlock with fingerprint, face or the phone's PIN, when turned on in Settings. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
+    <!-- To see an app that asks for a login: its name, and whether it is a browser signed by its maker
+         (autofill/Browsers.kt). Asked of Android on the phone; nothing about other apps is kept or sent. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
     <!-- No cloud backup and no device-to-device copy: the vaults stay on this
          phone and on your own server, nowhere else. The sealed master password
          for unlocking with fingerprint (Biometric.kt) is under noBackupFilesDir,

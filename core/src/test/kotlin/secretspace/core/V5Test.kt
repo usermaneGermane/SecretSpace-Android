@@ -256,6 +256,19 @@ class V5Test {
         assertEquals(ac.b64(ac.mldsaPublicOf(solo.keyset)), session(OpenAccount(solo)) { it.me() }.text("mldsa_public"))
     }
 
+    /** 5.4.0 (SEC-91): the server's copy of the recovery copy comes back signed; a server before 5.4 has no signature to give. */
+    @Test fun theRecoveryCopyComesBackSigned() {
+        needLab()
+        val a = phone("v5a24").open
+        sync(a)
+        val me = session(a) { it.me() }
+        val signature = me.text("recovery_sig") ?: ""
+        if (signature.isNotEmpty()) {
+            assertTrue(ac.recoverySigned(a.account.keyset, "v5a24", me.text("recovery")!!, signature))
+        }
+        assertEquals(a.account.sealedFiles()["recovery"], me.text("recovery"))
+    }
+
     @Test fun theServerRefusesASignUpWithoutPqKeys() {
         needLab()
         val store = AccountStore(Files.createTempDirectory("v5-bare").toFile(), PasswordSecretStore(1, 64, 1))
@@ -511,6 +524,11 @@ class V5Test {
         assertEquals(emptyMap(), upgrade(a))
         assertEquals(setOf("classic"), serverWraps(team).values.toSet())
         pc("sync", mapOf("who" to "v5b16"))                        // bob's first 5.0 sync
+        // 5.4.0 (SEC-67): his keys now are not the ones confirmed for this vault, so the user checks him once
+        assertFalse(due(a, team))
+        assertEquals(emptyMap(), upgrade(a))
+        assertTrue(a.vaults().single { it.id == team }.checkMembers)
+        a.confirmMember(team, a.lookUp("v5b16"))
         assertTrue(due(a, team))
         assertEquals(listOf(team), upgrade(a).keys.toList())
         assertFalse(due(a, team))
@@ -713,7 +731,13 @@ class V5Test {
         val bobsSeals = pc("seals", mapOf("who" to "v5b22", "name" to "Team"))["seals"] as List<Obj>
         assertEquals(listOf("v5a22", "v5b22"), bobsSeals.map { it["by"] as String }.sorted())
 
-        // The phone's next sync upgrades the vault by itself (U), and says so ...
+        // 5.4.0 (SEC-67): the PC shared this vault, nobody was confirmed for it on this phone: the upgrade waits ...
+        val waits = sync(a)
+        assertEquals(emptyList(), waits.upgraded)
+        assertEquals(listOf("Team"), waits.toCheck)
+        assertEquals(setOf("classic"), serverWraps(team).values.toSet())
+        a.confirmMember(team, a.lookUp("v5b22"))
+        // ... then the phone's next sync upgrades the vault by itself (U), and says so ...
         assertEquals(listOf("Team"), sync(a).upgraded)
         assertEquals(mapOf("v5a22" to "pq", "v5b22" to "pq"), serverWraps(team))
         assertEquals("pq", ac.wrapKind(a.account.vaultRecord(team).text("wrapped_key")!!))

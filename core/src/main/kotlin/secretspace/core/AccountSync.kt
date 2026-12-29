@@ -25,7 +25,7 @@ object AccountSync {
 
     // ------------------------------------------------------------------ whose key is this?
     /** json.dumps(..., ensure_ascii=True) of one string, as the PC writes it. */
-    private fun pyString(text: String): String = buildString {
+    internal fun pyString(text: String): String = buildString {
         append('"')
         for (c in text) when {
             c == '"' -> append("\\\"")
@@ -255,10 +255,25 @@ object AccountSync {
         val fingerprintV2: Boolean get() = mlkemPublic != null && mldsaPublic != null
     }
 
-    /** Another account's keys from the server, set against what this device saw before. */
+    /** The name in a reply, as the server spells it: it must be the one asked for, in any letter case. */
+    internal fun sameName(asked: String, reply: JsonObject): String {
+        val name = reply.text("username")?.takeIf { it.isNotEmpty() } ?: asked
+        if (name.lowercase() != asked.lowercase()) throw SyncError(
+            "The server was asked for “$asked” and answered about “${name.take(64)}”. Nothing was changed. Do not " +
+                "trust this server with shared vaults.",
+        )
+        return name
+    }
+
+    /**
+     * Another account's keys from the server, set against what this device saw
+     * before. The reply must be about the name asked for: a server that answers
+     * "bob" with "bob2" and her keys would otherwise get past the keys
+     * remembered for bob.
+     */
     fun lookupContact(account: Account, server: AccountServer, username: String): ContactKeys {
         val reply = server.publicKeys(username)
-        val name = reply.text("username")?.takeIf { it.isNotEmpty() } ?: username
+        val name = sameName(username, reply)
         val public = try { ac.unb64(reply.text("public_key"), "key") } catch (e: CryptoError) { null }
         val signing = try { ac.unb64(reply.text("signing_key") ?: "", "key") } catch (e: CryptoError) { null }
         if (public == null || signing == null || public.size != 32) {
@@ -267,7 +282,7 @@ object AccountSync {
         if (signing.size != 32) throw SyncError(
             "“$name” has not used a SecretSpace version that can share vaults yet. Ask them to update and sync once.",
         )
-        if (name == account.username) throw SyncError("That is your own account.")
+        if (name.lowercase() == account.username.lowercase()) throw SyncError("That is your own account.")
         // Post-quantum keys (DESIGN-PQC.md §3): taken only when both signatures hold -- Ed25519 by the signing
         // key above, ML-DSA by the new key itself. A bad signature means no PQ keys, never trusted ones.
         var mlkem: ByteArray? = null
@@ -283,7 +298,7 @@ object AccountSync {
                 pqWarning = "The server's post-quantum keys for “$name” do not check out; they were ignored."
             }
         }
-        val seen = account.contact(name)
+        val seen = account.contact(username)
         var status = "new"
         var verified = false
         if (seen != null) {
@@ -314,6 +329,49 @@ object AccountSync {
             trustContact(account, keys, seen.verified)
         }
     }
+
+    // ------------------------------------------------------------------ who may get a vault's key
+    // The server keeps the list of a vault's members, so it can add anybody to
+    // it. A new key therefore goes only to the members this user gave access
+    // to or confirmed FOR THAT VAULT on this phone (Account.confirmedMembers),
+    // with the keys seen then. Being a known contact, or a member of another
+    // vault, is not enough, and nothing the server says about a member (role,
+    // wrap, format) changes that.
+    private fun memberRows(listing: JsonObject): List<JsonObject> =
+        (listing["members"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+
+    private fun memberNames(listing: JsonObject): List<String> =
+        memberRows(listing).mapNotNull { it.text("username")?.takeIf { n -> n.isNotEmpty() } }
+
+    /** May the account behind ``keys`` ([lookupContact]) get this vault's key: confirmed for it, and still with the keys seen then? */
+    fun isConfirmed(account: Account, vaultId: String, keys: ContactKeys): Boolean =
+        keys.status == "known" && account.memberConfirmed(vaultId, keys.username)
+
+    /** The user compared the fingerprint of ``keys`` and says this person belongs in this vault. */
+    fun confirmMember(account: Account, vaultId: String, keys: ContactKeys) {
+        if (!keys.fingerprintV2) throw SyncError(noPqKeys(keys.username))
+        trustContact(account, keys, true)
+        account.confirmMember(vaultId, keys.username, keys.fingerprint)
+    }
+
+    /** Another member of a vault, for "Check the members of this vault": ``keys``, or the ``problem`` why there are none. */
+    class MemberToCheck(val username: String, val role: String, val keys: ContactKeys?, val problem: String,
+                        val confirmed: Boolean)
+
+    fun membersToCheck(account: Account, server: AccountServer, vaultId: String): List<MemberToCheck> =
+        memberRows(server.members(vaultId)).mapNotNull { m ->
+            val name = m.text("username")?.takeIf { it.isNotEmpty() && it != account.username } ?: return@mapNotNull null
+            var keys: ContactKeys? = null
+            var problem = ""
+            try {
+                val found = lookupContact(account, server, name)
+                if (found.fingerprintV2) keys = found else problem = noPqKeys(name)
+            } catch (e: SyncError) {
+                if (e.endsSync) throw e
+                problem = e.message ?: ""
+            }
+            MemberToCheck(name, m.text("role") ?: "", keys, problem, keys != null && isConfirmed(account, vaultId, keys))
+        }
 
     // ------------------------------------------------------------------ post-quantum (DESIGN-PQC.md §14: always on)
     /**
@@ -397,36 +455,54 @@ object AccountSync {
         return record.obj("wrap_kinds")?.text(member) ?: ""
     }
 
+    /** What [upgradeState] says of a vault: a new key by itself is not needed or not possible yet; the user has to check the members first; now. */
+    enum class Upgrade { NO, CHECK, NOW }
+
     /**
      * Owner decision U (DESIGN-PQC.md §14 item 5): does this vault get a new,
      * post-quantum key at this sync? It is one this account owns (not the
      * personal one, whose key lives in the keyset), on the server, whose
      * copies are not all "pq" as the server lists them ("wrap"), and every
      * member -- this account included -- has checked PQ keys and an account
-     * in the current format. A member whose keys changed since this phone
-     * last saw them stops it (no new key goes to keys that are not the ones
-     * seen).
+     * in the current format.
+     *
+     * Nobody is asked about a key change that happens by itself, so it needs
+     * every other member to be confirmed for this vault on this phone
+     * ([isConfirmed]), or it does not happen: [Upgrade.CHECK].
      */
-    fun pqUpgradeDue(account: Account, server: AccountServer, vaultId: String): Boolean {
+    fun upgradeState(account: Account, server: AccountServer, vaultId: String): Upgrade {
         val record = account.vaultRecord(vaultId)
         if (vaultId == account.personalId || account.vaultRole(vaultId) != AccountStore.ROLE_OWNER ||
             !record.flag("on_server") || record.flag("gone_from_server") || !account.pqReady
-        ) return false
+        ) return Upgrade.NO
         val listing = server.membersOnce(vaultId)
-        val listed = (listing["members"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-        if (listed.isEmpty() || !membersConverted(listing)) return false
-        if (listed.all { wrapKindOf(account, vaultId, it.text("username") ?: "", it) == "pq" }) return false
-        for (m in listed) {
-            val name = m.text("username") ?: ""
+        val listed = memberRows(listing)
+        if (listed.isEmpty() || !membersConverted(listing)) return Upgrade.NO
+        if (account.vaultFormat(vaultId) === ac.NOW &&
+            listed.all { wrapKindOf(account, vaultId, it.text("username") ?: "", it) == "pq" }) return Upgrade.NO
+        var state = Upgrade.NOW
+        for (name in memberNames(listing)) {
             if (name == account.username) continue
             val keys = try {
                 lookupContact(account, server, name)
             } catch (e: SyncError) {
-                return false
+                return Upgrade.NO
             }
-            if (keys.status == "changed" || keys.mlkemPublic == null) return false
+            if (keys.mlkemPublic == null) return Upgrade.NO
+            if (!isConfirmed(account, vaultId, keys)) state = Upgrade.CHECK
         }
-        return true
+        return state
+    }
+
+    fun pqUpgradeDue(account: Account, server: AccountServer, vaultId: String): Boolean =
+        upgradeState(account, server, vaultId) == Upgrade.NOW
+
+    /** [upgradeState], and the mark "Check the members of this vault" on the vault while that is what it waits for. */
+    private fun newKeyByItself(account: Account, server: AccountServer, vaultId: String): Boolean {
+        val state = upgradeState(account, server, vaultId)
+        val waits = state == Upgrade.CHECK
+        if (account.vaultRecord(vaultId).flag("check_members") != waits) account.markVault(vaultId, "check_members" to yes(waits))
+        return state == Upgrade.NOW
     }
 
     /**
@@ -440,14 +516,15 @@ object AccountSync {
      * afterwards} for the vaults upgraded. A vault that cannot be upgraded
      * yet (a member without PQ keys, a sync decision pending, a key changed
      * on another device meanwhile) is left for a later sync; nothing here is
-     * an error the user must act on.
+     * an error the user must act on. One with a member who is not confirmed
+     * here is marked for the user (``check_members``).
      */
     fun upgradeVaults(account: Account, server: AccountServer, local: Map<String, Obj>): Map<String, Obj> {
         val done = linkedMapOf<String, Obj>()
         for (vaultId in account.vaultIds()) {
             if (vaultId == account.personalId || vaultId !in local) continue
             try {
-                if (!pqUpgradeDue(account, server, vaultId)) continue
+                if (!newKeyByItself(account, server, vaultId)) continue
                 done[vaultId] = changeKey(account, server, vaultId, local.getValue(vaultId))
             } catch (e: SyncError) {
                 continue
@@ -543,12 +620,14 @@ object AccountSync {
                     "login_key" to JsonPrimitive(ac.b64(login)),
                     "keyset" to JsonPrimitive(files.getValue("keyset")),
                     "recovery" to JsonPrimitive(files.getValue("recovery")),
+                    "recovery_sig" to JsonPrimitive(files.getValue("recovery_sig")),
                     "public_key" to JsonPrimitive(ac.b64(ac.publicKeyOf(account.keyset))),
                     "signing_key" to JsonPrimitive(account.signingKey),
                     "recovery_proof" to JsonPrimitive(ac.b64(ac.recoveryProof(account.keyset))),
                     "personal_vault" to JsonPrimitive(account.personalId),
                     // The four post-quantum fields: a 5.0 server requires them.
-                ) + ac.signPqKeys(account.keyset, account.username).mapValues { JsonPrimitive(it.value) }))
+                ).filterNot { (k, v) -> k == "recovery_sig" && v.content.isEmpty() } +
+                    ac.signPqKeys(account.keyset, account.username).mapValues { JsonPrimitive(it.value) }))
                 server.login(account.username, login)
                 outcome = "created"
             }
@@ -586,12 +665,58 @@ object AccountSync {
     private fun yes(v: Boolean) = JsonPrimitive(v)
 
     /**
+     * The further vaults in a /v2/me reply, by id, and how many were left out
+     * for an id that is not written as one. An id names files on this phone,
+     * so "AB..." must never pass for "ab...": with it a server could have the
+     * personal vault's files deleted.
+     */
+    private fun vaultsListed(account: Account, me: JsonObject): Pair<Map<String, JsonObject>, Int> {
+        val listed = linkedMapOf<String, JsonObject>()
+        var bad = 0
+        for (v in (me["vaults"] as? JsonArray).orEmpty()) {
+            val o = v as? JsonObject
+            val id = o?.text("id")
+            if (o == null || id == null || !AccountStore.validVaultId(id)) bad++
+            else if (id != account.personalId && o.text("kind") != "personal") listed[id] = o
+        }
+        return listed to bad
+    }
+
+    /** Is this wrapped key the very vault key this phone holds? */
+    private fun isKeyHeld(account: Account, file: VaultFile, wrappedKey: String?): Boolean = try {
+        ac.unwrapKey(account.keyset, wrappedKey ?: "", file.id, account.username).contentEquals(file.vaultKey)
+    } catch (e: CryptoError) {
+        false
+    } catch (e: IllegalArgumentException) {
+        false
+    }
+
+    /** An older key can only come back from a server that lies (or a restored backup): the people removed since could read again. */
+    private fun oldKeyOffered(name: String) = KeyNotTrusted(
+        "The server offers an older key for the vault “$name” than this phone has seen. Nothing was changed, and " +
+            "nothing of this vault was sent.",
+    )
+
+    /**
+     * This account's vault is not on its server: it stays on this phone, out
+     * of the sync, until the user deletes it or puts it (back) on the server.
+     * It is theirs now, whatever role the server gave last: ``role`` also
+     * makes older versions keep it. ``idTaken``: the server has another vault
+     * with its id ([putVaultBack]).
+     */
+    private fun keepHere(account: Account, vaultId: String, idTaken: Boolean = false) =
+        account.markVault(vaultId, "on_server" to yes(true), "gone_from_server" to yes(true), "id_taken" to yes(idTaken),
+            "role" to JsonPrimitive(AccountStore.ROLE_OWNER), "confirmed_members" to JsonObject(emptyMap()),
+            "check_members" to yes(false))
+
+    /**
      * Make the list of vaults the same on this device and on the server
      * (``server`` logged in); contents are synced afterwards. A vault of
-     * this account's (an owner) gone from the server is kept here, marked:
-     * deleting someone's entries is their decision, not a sync's. Someone
-     * else's vault gone from the list (this account was removed, or the
-     * owner deleted it) is deleted here too.
+     * this account's (it is or ever was an owner) gone from the server is
+     * kept here, marked: deleting someone's entries is their decision, not a
+     * sync's. So is one the server does not take because it has another vault
+     * with that id. Someone else's vault (this account was only ever an
+     * editor or reader) gone from the list is deleted here too.
      *
      * An error of one vault (a key that cannot be trusted, say) is thrown;
      * with ``keepGoing`` that vault goes into [VaultChanges.failed] and the
@@ -607,12 +732,7 @@ object AccountSync {
         }
         val extraHere = account.vaultIds().filter { it != account.personalId }
         val me = server.me()
-        val listed = linkedMapOf<String, JsonObject>()
-        for (v in (me["vaults"] as? JsonArray).orEmpty()) {
-            val o = v as? JsonObject ?: continue
-            val id = o.text("id") ?: continue
-            if (o.text("kind") != "personal" && id != account.personalId) listed[id] = o
-        }
+        val (listed, badIds) = vaultsListed(account, me)
         if (!server.hasVaults() || !server.hasSignedKeys()) {
             changes.serverTooOld = extraHere.isNotEmpty()
             return changes
@@ -624,26 +744,28 @@ object AccountSync {
         val ownPqKnown = account.pqKeysSeen
         publishPqKeys(account, server, me)
         if (server.hasRecovery() && !me.flag("can_recover")) server.putRecoveryProof(ac.recoveryProof(account.keyset))
-        val sealed = me.text("recovery")
-        if (!sealed.isNullOrEmpty() && sealed != account.sealedFiles()["recovery"]) account.setRecovery(sealed)
+        // A new phrase may have been made on another device: this one takes the copy that goes with it.
+        account.takeRecovery(me.text("recovery"), me.text("recovery_sig"))
+        if (badIds > 0) { changes.failed += FailedVault("", "", "the server gives it an id that is not a vault's") }
 
         for (vaultId in extraHere) {
             try {
                 var record = account.vaultRecord(vaultId)
                 var file = account.vaultFile(vaultId)
-                val there = listed[vaultId]
-                if (there == null) {
-                    if (record.flag("on_server") && account.vaultRole(vaultId) != AccountStore.ROLE_OWNER) {
+                var onServer = listed[vaultId]
+                if (onServer == null) {
+                    if (record.flag("on_server") && !account.wasOwner(vaultId)) {
                         // Someone else's vault, no longer listed for this account: it was removed from it, or an owner
                         // deleted the vault. Its copy goes from this phone too (owner, 2026-11-28; the PC does the same).
-                        // An owner's copy is kept below, so a server that lost a vault cannot take it from everyone.
+                        // The copy of whoever ever owned it is kept below, whatever role the server says they have now,
+                        // so that no server can take a vault from the person whose it is.
                         account.deleteVault(vaultId)
                         changes.removed += file.name
                         continue
                     }
                     if (record.flag("on_server")) {
                         if (!record.flag("gone_from_server")) {
-                            account.markVault(vaultId, "gone_from_server" to yes(true))
+                            keepHere(account, vaultId)
                             changes.gone += file.name
                         }
                         continue
@@ -655,41 +777,56 @@ object AccountSync {
                             signKey(account, vaultId, file.generation, account.username, wrapped),
                             signKeyPq(account, server, vaultId, file.generation, account.username, wrapped))
                     } catch (e: Conflict409) {
-                        // The server still has this vault, but not for this account: it was removed from it and its
-                        // copy was put back (as SecretSpace before 0.13 allowed). A vault deleted on the server frees
-                        // its id, so this is no owner's lost vault. It goes, as a removed member's copy does (owner,
-                        // 2026-11-29: it blocked every Sync with "already has another vault").
-                        account.deleteVault(vaultId)
-                        changes.removed += file.name
+                        // The server has a vault with this id. Another device of this account may have put it there a
+                        // moment ago: then it is listed by now, and this goes on as with any vault on both sides.
+                        onServer = vaultsListed(account, server.me()).first[vaultId]
+                        if (onServer == null) {
+                            // Not for this account: a member who moved to this server first put it there as theirs, or
+                            // this account was removed from it. Only the server says so, so the copy here is kept and
+                            // the user told; it does not stop the sync.
+                            keepHere(account, vaultId, idTaken = true)
+                            changes.gone += file.name
+                            continue
+                        }
+                    }
+                    if (onServer == null) {
+                        account.markVault(vaultId, "on_server" to yes(true), "gone_from_server" to yes(false),
+                            "key_signer" to JsonPrimitive(account.username),
+                            "wrap_kinds" to JsonObject(mapOf(account.username to JsonPrimitive(ac.wrapKind(wrapped)))))
+                        changes.uploaded += file.name
                         continue
                     }
-                    account.markVault(vaultId, "on_server" to yes(true), "gone_from_server" to yes(false),
-                        "key_signer" to JsonPrimitive(account.username),
-                        "wrap_kinds" to JsonObject(mapOf(account.username to JsonPrimitive(ac.wrapKind(wrapped)))))
-                    changes.uploaded += file.name
-                    continue
                 }
+                val there: JsonObject = onServer
                 if (!record.flag("on_server") || record.flag("gone_from_server")) {
-                    account.markVault(vaultId, "on_server" to yes(true), "gone_from_server" to yes(false))
+                    account.markVault(vaultId, "on_server" to yes(true), "gone_from_server" to yes(false),
+                        "id_taken" to yes(false))
                 }
                 val generation = there.int("key_generation") ?: 0
                 val held = record.int("key_generation") ?: 0
-                if (generation < held) throw KeyNotTrusted(
-                    "The server offers an older key for the vault “${file.name}” than this phone holds. Nothing " +
-                        "was changed, and nothing of this vault was sent.",
-                )
-                if (generation > held) {
+                val sameKey by lazy { isKeyHeld(account, account.vaultFile(vaultId), there.text("wrapped_key")) }
+                if (generation < held && !sameKey) throw oldKeyOffered(file.name)
+                if (generation != held) {
+                    // Changed (someone was removed). A lower generation with the key held here: the vault was deleted and
+                    // put on the server again, which starts at 0.
+                    val known = sameKey
                     val signer = checkKey(account, server, there, file.name, record.text("key_signer") ?: "", ownPqKnown)
                     try {
                         account.rekeyVault(vaultId, there.text("wrapped_key") ?: "", generation)
+                    } catch (e: OldKey) {
+                        throw oldKeyOffered(file.name)
                     } catch (e: Exception) {
                         if (e !is CryptoError && e !is IllegalArgumentException) throw e
                         throw SyncError("The new key of “${file.name}” cannot be opened by this account (${e.message}). " +
                             "Nothing was changed.")
                     }
                     account.markVault(vaultId, "key_signer" to JsonPrimitive(signer))
-                    changes.rekeyed += file.name
+                    if (!known) changes.rekeyed += file.name
                     file = account.vaultFile(vaultId)
+                } else if ((there.text("wrapped_key") ?: "") != (record.text("wrapped_key") ?: "") && sameKey) {
+                    // The same key, wrapped again (another device put the vault on this server, or another member shared
+                    // it): nothing changes with it.
+                    account.markVault(vaultId, "wrapped_key" to JsonPrimitive(there.text("wrapped_key") ?: ""))
                 } else if ((there.text("wrapped_key") ?: "") != (record.text("wrapped_key") ?: "")) {
                     throw KeyNotTrusted(
                         "The server's key for the vault “${file.name}” is not the one this phone holds, though the " +
@@ -718,6 +855,10 @@ object AccountSync {
                 val count = there.int("members")?.takeIf { it > 0 } ?: 1
                 if (count != (record.int("members")?.takeIf { it > 0 } ?: 1)) {
                     account.markVault(vaultId, "members" to JsonPrimitive(count))
+                }
+                if (account.confirmedMembers(vaultId).isNotEmpty()) {
+                    // Whoever left is asked about again should they come back.
+                    account.keepConfirmed(vaultId, if (count > 1) memberNames(server.membersOnce(vaultId)) else emptyList())
                 }
                 record = account.vaultRecord(vaultId)
                 if (record.flag("rename_pending") && role != AccountStore.ROLE_OWNER) {
@@ -755,6 +896,8 @@ object AccountSync {
                     account.adoptVault(vaultId, there.text("wrapped_key") ?: "", there.text("name") ?: "",
                         there.text("role") ?: AccountStore.ROLE_OWNER, there.int("key_generation") ?: 0,
                         there.int("members") ?: 1)
+                } catch (e: OldKey) {
+                    throw oldKeyOffered("(new on the server)")
                 } catch (e: Exception) {
                     if (e !is CryptoError && e !is IllegalArgumentException) throw e
                     throw SyncError("The server lists a vault this account cannot open (${e.message}). Nothing was changed.")
@@ -790,15 +933,19 @@ object AccountSync {
     }
 
     /**
-     * A vault deleted on the server and kept here goes onto the server again
-     * with the next sync, as this account's own with a first key (the PC's
-     * put_vault_back).
+     * A vault that is not on the server and was kept here goes onto it (again)
+     * with the next sync, as this account's own with a first key generation
+     * (the PC's put_vault_back). Returns its id, a new one when the server has
+     * another vault under the old one.
      */
-    fun putVaultBack(account: Account, vaultId: String) {
+    fun putVaultBack(account: Account, vaultId: String): String {
+        if (account.vaultRecord(vaultId).flag("id_taken")) return account.renewVault(vaultId).hex
         account.markVault(vaultId, "on_server" to yes(false), "gone_from_server" to yes(false),
             "role" to JsonPrimitive(AccountStore.ROLE_OWNER), "key_generation" to JsonPrimitive(0),
-            "members" to JsonPrimitive(1), "key_signer" to JsonPrimitive(account.username))
+            "members" to JsonPrimitive(1), "key_signer" to JsonPrimitive(account.username),
+            "confirmed_members" to JsonObject(emptyMap()), "check_members" to yes(false))
         account.vaultFile(vaultId).basePath.delete()      // agreed with a vault that is gone
+        return vaultId
     }
 
     /**
@@ -824,8 +971,8 @@ object AccountSync {
     /**
      * Right after every unlock, whatever "Sync when I unlock" says (owner,
      * 2026-11-30; the PC's check_membership): is this account still a member
-     * of each shared vault? A vault of someone else's (this account is an
-     * editor or reader) that the server no longer lists for it -- it was
+     * of each shared vault? A vault of someone else's (this account was never
+     * its owner) that the server no longer lists for it -- it was
      * removed, or the owner deleted the vault -- is deleted here, as the next
      * sync would. Nothing else is changed and nothing is sent: entries, names
      * and keys wait for a sync.
@@ -839,8 +986,7 @@ object AccountSync {
         val listed: Set<String>
         try {
             if (!server.hasVaults() || !server.hasSignedKeys()) return emptyList()
-            listed = (server.me()["vaults"] as? JsonArray).orEmpty()
-                .mapNotNull { (it as? JsonObject)?.text("id") }.toSet()
+            listed = vaultsListed(account, server.me()).first.keys
         } finally {
             server.logout()
         }
@@ -848,7 +994,7 @@ object AccountSync {
         for (vaultId in account.vaultIds()) {
             if (vaultId == account.personalId || vaultId in listed) continue
             // made here, or an owner's: the sync decides
-            if (!account.vaultRecord(vaultId).flag("on_server") || account.vaultRole(vaultId) == AccountStore.ROLE_OWNER) continue
+            if (!account.vaultRecord(vaultId).flag("on_server") || account.wasOwner(vaultId)) continue
             val name = account.vaultFile(vaultId).name
             account.deleteVault(vaultId)
             removed += name
@@ -895,7 +1041,7 @@ object AccountSync {
         server.putMember(vaultId, keys.username, role, wrapped,
             signKey(account, vaultId, file.generation, keys.username, wrapped),
             signKeyPq(account, server, vaultId, file.generation, keys.username, wrapped))
-        trustContact(account, keys, true)
+        confirmMember(account, vaultId, keys)
         noteWrapKinds(account, vaultId, mapOf(keys.username to ac.wrapKind(wrapped)))
         val count = (server.members(vaultId)["members"] as? JsonArray)?.size ?: 1
         account.markVault(vaultId, "members" to JsonPrimitive(maxOf(1, count)))
@@ -904,16 +1050,20 @@ object AccountSync {
     class Member(val username: String, val role: String, val addedBy: String, val addedAt: String,
                  val me: Boolean, val verified: Boolean,
                  /** How their copy of the vault key is wrapped: "pq", "classic" or "" (not known). */
-                 val wrap: String = "")
+                 val wrap: String = "",
+                 /** May they get this vault's next key ([Account.confirmedMembers])? */
+                 val confirmed: Boolean = false)
 
     /** The vault's members as the server lists them, with "me" and "fingerprint checked on this phone". */
     fun listMembers(account: Account, server: AccountServer, vaultId: String): List<Member> {
         val found = (server.members(vaultId)["members"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.map { m ->
             val name = m.text("username") ?: ""
             Member(name, m.text("role") ?: "", m.text("added_by") ?: "", m.text("added_at") ?: "",
-                name == account.username, account.contact(name)?.verified == true, wrapKindOf(account, vaultId, name, m))
+                name == account.username, account.contact(name)?.verified == true, wrapKindOf(account, vaultId, name, m),
+                account.memberConfirmed(vaultId, name))
         }
         account.markVault(vaultId, "members" to JsonPrimitive(maxOf(1, found.size)))
+        account.keepConfirmed(vaultId, found.map { it.username })
         return found
     }
 
@@ -931,6 +1081,10 @@ object AccountSync {
      * everybody agrees on; a sync that needs the user's decision stops this
      * with nothing changed. Returns the vault's data as it now is here
      * (the PC's account_sync.change_key).
+     *
+     * The new key goes only to members confirmed for this vault on this phone
+     * ([isConfirmed]); with anyone else staying it is not made at all:
+     * [MembersNotConfirmed], or [KeyChanged] for keys other than those seen.
      */
     fun changeKey(account: Account, server: AccountServer, vaultId: String, local: Obj,
                   remove: Collection<String> = emptyList()): Obj {
@@ -949,7 +1103,10 @@ object AccountSync {
         if ((listing.long("key_generation") ?: 0L) != file.generation) throw SyncError(
             "This vault's key was changed on another device. Press Sync first, then try again.",
         )
-        val names = (listing["members"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.text("username") }
+        val names = memberNames(listing)
+        if (account.username !in names || account.username in remove) throw SyncError(
+            "The server does not list this account as a member of the vault. Nothing was changed.",
+        )
         val missing = remove.filter { it !in names }
         if (missing.isNotEmpty()) throw SyncError("Not a member any more: " + missing.joinToString(", ") + ".")
         val staying = names.filter { it !in remove }
@@ -960,22 +1117,25 @@ object AccountSync {
                 "changed.",
         )
         val fmt = ac.NOW
+        val found = linkedMapOf<String, ContactKeys?>(account.username to null)
+        val unconfirmed = mutableListOf<String>()
+        for (name in staying) {
+            if (name == account.username) continue
+            val keys = lookupContact(account, server, name)
+            found[name] = keys
+            if (keys.status == "changed") throw KeyChanged(
+                "The server now gives different keys for “$name” than this phone has seen before. Nothing " +
+                    "was changed. Check with $name (Members → Check), or remove them too.",
+            )
+            if (!keys.fingerprintV2) throw SyncError(noPqKeys(name))
+            if (!isConfirmed(account, vaultId, keys)) unconfirmed += name
+        }
+        if (unconfirmed.isNotEmpty()) throw MembersNotConfirmed(unconfirmed)
         val newKey = ac.newVaultKey()
         val generation = file.generation + 1
         val wrapped = linkedMapOf<String, String>()
-        for (name in staying) {
-            var keys: ContactKeys? = null
-            if (name != account.username) {
-                keys = lookupContact(account, server, name)
-                if (keys.status == "changed") throw KeyChanged(
-                    "The server now gives different keys for “$name” than this phone has seen before. Nothing " +
-                        "was changed. Check with $name (Members → Check), or remove them too.",
-                )
-                if (keys.status == "new") trustContact(account, keys, false) else notePqKeys(account, keys)
-            }
-            // Only hybrid (5.0); a member without PQ keys stops it here.
-            wrapped[name] = wrap(account, newKey, file.id, fmt, name, keys)
-        }
+        // Only hybrid (5.0).
+        for (name in staying) wrapped[name] = wrap(account, newKey, file.id, fmt, name, found[name])
         val sigs = wrapped.mapValues { e -> JsonPrimitive(signKey(account, vaultId, generation, e.key, e.value)) }
         val fields = linkedMapOf<String, kotlinx.serialization.json.JsonElement>(
             "generation" to JsonPrimitive(generation),
@@ -997,7 +1157,8 @@ object AccountSync {
         account.markVault(vaultId, "key_signer" to JsonPrimitive(account.username))
         noteWrapKinds(account, vaultId, wrapped.mapValues { ac.wrapKind(it.value) }, replace = true)
         account.vaultFile(vaultId).saveBase(merged, baseOrigin(server.url, view.int("revision") ?: (sync.revision + 1)))
-        account.markVault(vaultId, "members" to JsonPrimitive(staying.size))
+        account.markVault(vaultId, "members" to JsonPrimitive(staying.size), "check_members" to yes(false))
+        account.keepConfirmed(vaultId, staying)
         return merged
     }
 
@@ -1025,7 +1186,7 @@ object AccountSync {
         val server = AccountServer(url, caFile)
         server.checkApi()
         val pre = server.prelogin(username)
-        val name = pre.text("username")?.takeIf { it.isNotEmpty() } ?: username
+        val name = sameName(username, pre)
 
         val secret = when {
             !secretKeyText.isNullOrBlank() -> ac.parseSecretKey(secretKeyText)

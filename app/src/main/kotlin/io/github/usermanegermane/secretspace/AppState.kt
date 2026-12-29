@@ -2,6 +2,8 @@ package io.github.usermanegermane.secretspace
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
+import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -25,6 +27,7 @@ import secretspace.core.OpenAccount
 import secretspace.core.CryptoError
 import secretspace.core.DeviceSecretStore
 import secretspace.core.Lockout
+import secretspace.core.MasterProof
 import secretspace.core.Recovery
 import secretspace.core.SecretKeyNeeded
 import secretspace.core.ServerUnreachable
@@ -47,6 +50,8 @@ sealed interface Screen {
     data object Settings : Screen
     data object Vaults : Screen
     data class Members(val vaultId: String) : Screen
+    /** "Check the members of this vault"; ``remove``: who was to go, or null; ``newKey``: a Change key waits for it. */
+    data class CheckMembers(val vaultId: String, val remove: String? = null, val newKey: Boolean = false) : Screen
     data class Activity(val vaultId: String) : Screen
     data object NewPhrase : Screen
     data class Recover(val username: String) : Screen
@@ -99,7 +104,9 @@ class AppState(private val context: Context) {
     var newPhrase by mutableStateOf<Recovery.NewPhrase?>(null)
         private set
     /** The delay after wrong master passwords (the PC's lockout). */
-    val lockout = Lockout(File(home, "unlock_failures.json"))
+    val lockout = Lockout(File(home, "unlock_failures.json"),
+        boot = { Settings.Global.getLong(context.contentResolver, Settings.Global.BOOT_COUNT, 0L) },
+        clock = { SystemClock.elapsedRealtime() / 1000 })
     var version by mutableIntStateOf(0)
         private set
     /** The server did not answer when it was last asked (the account's line says so). */
@@ -126,8 +133,8 @@ class AppState(private val context: Context) {
     }
 
     /** When the app went to the background; it locks if it stays there too long. */
-    private var leftAt = 0L
-    /** A picker or the camera is in front: that is not leaving the app. */
+    private var leftAt: Long? = null
+    /** A picker or the camera is in front: that does not lock the app at once ([AwayRules.PICKER_MS]). */
     var away = false
 
     init {
@@ -328,9 +335,9 @@ class AppState(private val context: Context) {
         }
     }
 
-    fun startNewPhrase() {
-        val account = open?.account ?: return
-        newPhrase = Recovery.NewPhrase(account)
+    fun startNewPhrase(proof: MasterProof) {
+        if (open?.account !== proof.account) return
+        newPhrase = Recovery.NewPhrase(proof)
         screen = Screen.NewPhrase
     }
 
@@ -562,17 +569,18 @@ class AppState(private val context: Context) {
     }
 
     fun wentAway() {
-        if (!away) leftAt = System.currentTimeMillis()
+        leftAt = SystemClock.elapsedRealtime()
     }
 
     fun cameBack() {
-        val gone = if (leftAt == 0L) 0L else System.currentTimeMillis() - leftAt
-        if (!away && open != null && leftAt != 0L && gone >= Prefs.lockMinutes * 60_000L) lock()
+        val now = SystemClock.elapsedRealtime()
+        val gone = AwayRules.gone(leftAt, now)
+        if (open != null && AwayRules.locks(leftAt, now, Prefs.lockMinutes, away)) lock()
         // A new account half made keeps longer (the words are being written down), but not for ever.
-        if (!away && creating != null && gone > DROP_NEW_ACCOUNT_MS) cancelCreate()
-        if (!away && (recovering != null || recovered != null) && gone > DROP_NEW_ACCOUNT_MS) cancelRecovery()
-        if (!away && newPhrase != null && open == null) newPhrase = null
-        leftAt = 0L
+        if (creating != null && gone > DROP_NEW_ACCOUNT_MS) cancelCreate()
+        if ((recovering != null || recovered != null) && gone > DROP_NEW_ACCOUNT_MS) cancelRecovery()
+        if (newPhrase != null && open == null) newPhrase = null
+        leftAt = null
         // Back in front: whatever picker or prompt was open is closed now, so the next leaving counts.
         away = false
         changed()               // what other apps changed meanwhile (the autofill choice) is shown again

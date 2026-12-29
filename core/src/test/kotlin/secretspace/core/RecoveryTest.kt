@@ -79,7 +79,7 @@ class RecoveryTest {
         assertFailsWith<CryptoError> { Recovery.openWithPhrase(l.store, "dana", l.phrase) }   // the old words open nothing
         Recovery.openWithPhrase(l.store, "dana", pending.recoveryPhrase)
 
-        val fresh = Recovery.NewPhrase(account)
+        val fresh = Recovery.NewPhrase(account.prove("new-pw"))
         fresh.save()
         assertFailsWith<CryptoError> { Recovery.openWithPhrase(l.store, "dana", pending.recoveryPhrase) }
         Recovery.openWithPhrase(l.store, "dana", fresh.recoveryPhrase)
@@ -167,7 +167,7 @@ class RecoveryTest {
         Recovery.openWithPhrase(store, "gus", pending.recoveryPhrase)
 
         // a new phrase on the recovered phone reaches the server
-        val fresh = Recovery.NewPhrase(recovered)
+        val fresh = Recovery.NewPhrase(recovered.prove("gus's third pass"))
         fresh.save()
         onPc = pcSignIn("gus's third pass", pending.secretKeyText, fresh.recoveryPhrase)
         assertEquals(true, onPc["phrase_opens_it"])

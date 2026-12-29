@@ -20,7 +20,7 @@ class FillSchemeTest {
     @Test fun theScreenSaysWhatIsKnownOfThePage() {
         assertNull(FillActivity.pageNote("bank.example", "https"))
         assertNull(FillActivity.pageNote(null, null))                       // an app
-        assertEquals("This page is not encrypted (http). Logins saved for https are not offered here.",
+        assertEquals("This page is not encrypted (http). Logins saved for https are not filled here, not from the search either.",
             FillActivity.pageNote("bank.example", "http"))
         assertTrue(FillActivity.pageNote("bank.example", null)!!.startsWith("Android does not say"))
     }
@@ -28,8 +28,8 @@ class FillSchemeTest {
     @Test fun theSchemeReachesTheRule() {
         val fields = source("Fields")
         assertTrue("if (Build.VERSION.SDK_INT >= 28) node.webScheme else null" in fields)
-        assertTrue("listOfNotNull(page, username, password)" in fields && "Matching.pageScheme(" in fields)
-        assertTrue(".putExtra(FillActivity.EXTRA_SCHEME, fields.webScheme)" in source("FillService"))
+        assertTrue("outside + FormPage.Site(domain, schemeOf(node))" in fields)           // (5.4.0: FormPageTest)
+        assertTrue(".putExtra(FillActivity.EXTRA_SCHEME, (page as? FormPage.Result.Page)?.scheme)" in source("FillService"))
         val screen = source("FillActivity")
         assertTrue("val scheme = intent.getStringExtra(EXTRA_SCHEME)" in screen)
         assertTrue("Pick(domain, scheme, app)" in screen && "pageNote(domain, scheme)" in screen)

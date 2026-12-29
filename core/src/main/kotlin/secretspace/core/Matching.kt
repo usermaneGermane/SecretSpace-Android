@@ -117,6 +117,17 @@ object Matching {
     }
 
     /**
+     * May the user pick this entry for a page of this scheme, found by search
+     * (5.4.0)? Not a login saved for https on a page that is not encrypted
+     * ([schemeAllows]). An entry without an address says nothing about a
+     * scheme: that stays the user's choice, as does one with ssh:// and the like.
+     */
+    fun mayPick(entry: Obj, webScheme: String?): Boolean {
+        val url = Py.text(entry, "url")
+        return url.isBlank() || !isWebAddress(url) || schemeAllows(url, webScheme)
+    }
+
+    /**
      * One scheme for a login form, from what Android says about the page and
      * about each login field (a field can be in a frame of its own): http or
      * any other scheme if one of them says so, null if one is not known, and

@@ -229,8 +229,12 @@ class PqSyncTest {
         assertFalse(again.verified)
     }
 
-    /** A contact first seen without PQ keys who has them later: a Change key remembers them, still checked. */
-    @Test fun aKnownContactsNewPqKeysAreNotedNotAChange() {
+    /**
+     * A contact first seen without PQ keys who has them later is no change of
+     * keys; but the fingerprint covers them, so from 5.4.0 (SEC-67) a new vault
+     * key waits until it is compared once more.
+     */
+    @Test fun aKnownContactsNewPqKeysAreNotAChangeButAreChecked() {
         needLab()
         val a = phone("pqa8n")
         pcAccount("pqb8n", pq = true)
@@ -239,10 +243,12 @@ class PqSyncTest {
         assertNull(a.account.contact("pqb8n")!!.mlkemPublic)
         assertTrue(a.account.contact("pqb8n")!!.verified)
         assertEquals("known", a.lookUp("pqb8n").status, "some where there were none is not a change")
+        assertFailsWith<MembersNotConfirmed> { a.changeKey(vault) }
+        a.confirmMember(vault, a.lookUp("pqb8n"))
         a.changeKey(vault)
         val seen = a.account.contact("pqb8n")!!
         assertNotNull(seen.mlkemPublic)
-        assertTrue(seen.verified, "noting the PQ keys keeps the compared fingerprint")
+        assertTrue(seen.verified)
     }
 
     // ===================================================================== E. only hybrid wraps are written (5.0)

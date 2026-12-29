@@ -109,6 +109,7 @@ class NewAccount private constructor(
         "login_key" to JsonPrimitive(ac.b64(loginKey)),
         "keyset" to JsonPrimitive(sealedKeyset),
         "recovery" to JsonPrimitive(sealedRecovery),
+        "recovery_sig" to JsonPrimitive(ac.signRecovery(keyset, username, sealedRecovery)),
         "public_key" to JsonPrimitive(ac.b64(ac.publicKeyOf(keyset))),
         "signing_key" to JsonPrimitive(ac.b64(ac.signingKeyOf(keyset))),
         "recovery_proof" to JsonPrimitive(ac.b64(ac.recoveryProof(keyset))),
@@ -146,6 +147,7 @@ class NewAccount private constructor(
                 "secret_key" to store.secrets.protect(secret, username, password),
                 "server" to server,
                 "fingerprints_seen" to JsonObject(emptyMap()),
+                "recovery_sig" to JsonPrimitive(ac.signRecovery(keyset, username, sealedRecovery)),
             ))
             Disk.writeText(File(folder, AccountStore.KEYSET_FILE), sealedKeyset)
             Disk.writeText(File(folder, AccountStore.RECOVERY_FILE), sealedRecovery)

@@ -1,12 +1,15 @@
 package secretspace.core
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import secretspace.core.Disk.flag
 import secretspace.core.Disk.int
+import secretspace.core.Disk.long
 import secretspace.core.Disk.obj
 import secretspace.core.Disk.text
 import secretspace.core.Disk.with
@@ -25,6 +28,9 @@ class SecretKeyNeeded(val username: String, val mayPass: Boolean = false) : Exce
         "of “$username”."
     else "Enter the Secret Key from the Emergency Kit of “$username”.",
 )
+
+/** A key this vault had before its present one: whoever was removed since still has it, so it is never taken again. */
+class OldKey : IllegalArgumentException("it is an old key of that vault")
 
 /** An account still in the format of SecretSpace 3. The phone never converts one. */
 class NeedsConversion(val username: String) : Exception(
@@ -48,6 +54,10 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
         const val ACCOUNT_FILE = "account.json"
         const val KEYSET_FILE = "keyset.ssk"
         const val RECOVERY_FILE = "recovery.ssk"
+        /** The recovery copy from before a server handed out another one that the account did not sign ([receiveRecovery]). */
+        const val EARLIER_RECOVERY_FILE = "recovery-earlier.ssk"
+        /** How many recovery copies that were replaced are remembered (their hashes). */
+        const val RECOVERY_REPLACED_KEPT = 20
         const val VAULTS_DIR = "vaults"
         const val VAULT_SUFFIX = ".ssv"
         /** In the clear, as the PC and SecretSpace up to 5.1.7 write it: read, and sealed at the next unlock. */
@@ -72,6 +82,11 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
          * them: `4c7f7ed9`. "" for no id (accounts.short_vault_id).
          */
         fun shortVaultId(vaultId: String?): String = (vaultId ?: "").trim().take(SHORT_ID_LENGTH)
+
+        private val VAULT_ID = Regex("[0-9a-f]{32}")
+
+        /** Is this written exactly as a vault's id? It names the vault's files: "AB..." could mean another vault's. */
+        fun validVaultId(vaultId: String?): Boolean = vaultId != null && VAULT_ID.matches(vaultId)
 
         /** A vault name as it is stored, or IllegalArgumentException saying what is wrong. */
         fun cleanVaultName(name: String?): String {
@@ -241,7 +256,8 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
      */
     fun adoptFromServer(username: String, me: JsonObject, keyset: Map<String, String>, secret: ByteArray,
                         loginKey: ByteArray, password: String, server: JsonObject): Account {
-        val vaultId = me.text("personal_vault") ?: throw IllegalStateException("The server named no personal vault.")
+        val vaultId = me.text("personal_vault")?.takeIf { validVaultId(it) }
+            ?: throw IllegalStateException("The server's answer about this account cannot be used. Nothing was changed.")
         val folder = accountDir(username)
         val key = SealedInfo.key(keyset)
         var info: JsonObject
@@ -256,7 +272,7 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
             } catch (e: NamesDamaged) {
                 val record = secrets.protect(secret, username, password)
                 Disk.writeText(File(folder, KEYSET_FILE), me.text("keyset") ?: "")
-                Disk.writeText(File(folder, RECOVERY_FILE), me.text("recovery") ?: "")
+                receiveRecovery(username, keyset, JsonObject(emptyMap()), me.text("recovery"), me.text("recovery_sig"))
                 val stored = info.with("server" to server, "secret_key" to record)
                 writeStored(username, stored)
                 return opened(username, stored, keyset, secret, loginKey)
@@ -279,7 +295,7 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
             "secret_key" to secrets.protect(secret, username, password),
         ).without("convert")
         Disk.writeText(File(folder, KEYSET_FILE), me.text("keyset") ?: "")
-        Disk.writeText(File(folder, RECOVERY_FILE), me.text("recovery") ?: "")
+        info = receiveRecovery(username, keyset, info, me.text("recovery"), me.text("recovery_sig"))
         writeInfo(username, info, key)                  // last: it makes it an account
         return Account(this, username, info, keyset, secret, loginKey)
     }
@@ -287,7 +303,76 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
     /** The recovery copy on this phone (an account in the format of SecretSpace 3 is not opened here). */
     fun readRecoveryCopy(username: String): String {
         if (readAnyInfo(username).int("format") == OLD_ACCOUNT_FORMAT) throw NeedsConversion(username)
-        return Disk.readText(path(username, RECOVERY_FILE))
+        return readOptional(path(username, RECOVERY_FILE))
+    }
+
+    // -- the recovery copy (accounts.py) -------------------------------------
+    internal fun readOptional(file: File): String = if (file.isFile) Disk.readText(file) else ""
+
+    private fun copyHash(sealed: String) = ac.sha256(sealed.toByteArray(Charsets.UTF_8)).toHex()
+
+    private fun replacedCopies(info: JsonObject): List<String> =
+        (info["recovery_replaced"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+
+    /**
+     * ``sealed`` is the account's recovery copy, by its own ``signature``: the
+     * copies here before it go. Returns ``info`` with what is to be kept.
+     */
+    internal fun replaceRecovery(username: String, info: JsonObject, sealed: String, signature: String): JsonObject {
+        val current = readOptional(path(username, RECOVERY_FILE))
+        val earlier = path(username, EARLIER_RECOVERY_FILE)
+        val before = readOptional(earlier)
+        Disk.writeText(path(username, RECOVERY_FILE), sealed)
+        if (earlier.exists() && !earlier.delete()) throw IOException("Could not delete $earlier.")
+        val replaced = (replacedCopies(info) + listOf(before, current).filter { it.isNotEmpty() }.map { copyHash(it) })
+            .distinct().filter { it != copyHash(sealed) }
+        return info.with("recovery_sig" to JsonPrimitive(signature),
+            "recovery_replaced" to JsonArray(replaced.takeLast(RECOVERY_REPLACED_KEPT).map { JsonPrimitive(it) }))
+    }
+
+    /**
+     * A recovery copy from a server, which must not be able to take the
+     * user's way back in away. Returns ``info`` with what is to be kept.
+     *
+     * - One that is no recovery copy, or has a signature that is not this
+     *   account's, is ignored; so is one that was replaced here before.
+     * - With the account's signature it replaces the one here (a new phrase
+     *   was made on another device; the old phrase opens nothing any more).
+     * - Without a signature (an older server or app) nobody can tell a new
+     *   phrase from junk: it is taken, and the copy from before is kept
+     *   beside it. A recovery tries both ([recoverHere]).
+     */
+    internal fun receiveRecovery(username: String, keyset: Map<String, String>, info: JsonObject, sealed: String?,
+                                 signature: String?): JsonObject {
+        val sig = signature ?: ""
+        if (sealed == null || !ac.isRecoveryCopy(sealed) ||
+            (sig.isNotEmpty() && !ac.recoverySigned(keyset, username, sealed, sig)) ||
+            copyHash(sealed) in replacedCopies(info)
+        ) return info
+        val current = readOptional(path(username, RECOVERY_FILE))
+        val earlier = readOptional(path(username, EARLIER_RECOVERY_FILE))
+        if (sig.isNotEmpty()) {
+            if (sealed == current && earlier.isEmpty() && info.text("recovery_sig") == sig) return info
+            return replaceRecovery(username, info, sealed, sig)
+        }
+        if (sealed == current || sealed == earlier) return info
+        if (current.isNotEmpty() && earlier.isEmpty()) Disk.writeText(path(username, EARLIER_RECOVERY_FILE), current)
+        Disk.writeText(path(username, RECOVERY_FILE), sealed)
+        return info
+    }
+
+    /** The keyset from the 12 words and this phone's recovery copy, or the one from before it. CryptoError when they open neither. */
+    fun recoverHere(username: String, phrase: String): Map<String, String> {
+        var problem: CryptoError? = null
+        for (sealed in listOf(readRecoveryCopy(username), readOptional(path(username, EARLIER_RECOVERY_FILE)))) {
+            if (sealed.isEmpty()) continue
+            try {
+                return ac.recoverAccount(username, phrase, sealed)
+            } catch (e: CryptoError) {
+                if (problem == null) problem = e
+            }
+        }
+        throw problem ?: CryptoError("There is no recovery copy of this account on this phone.")
     }
 
     /**
@@ -295,12 +380,22 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
      * the new password and phrase, and the new Secret Key stored for the new
      * password. The vault files are not touched (the PC's replace_keys).
      */
-    fun replaceKeys(username: String, sealedKeyset: String, sealedRecovery: String, secret: ByteArray, password: String) {
+    fun replaceKeys(username: String, sealedKeyset: String, sealedRecovery: String, secret: ByteArray, password: String,
+                    keyset: Map<String, String>) {
         val info = readAnyInfo(username)
         if (info.int("format") == OLD_ACCOUNT_FORMAT) throw NeedsConversion(username)
         Disk.writeText(path(username, KEYSET_FILE), sealedKeyset)
-        Disk.writeText(path(username, RECOVERY_FILE), sealedRecovery)
-        writeSecretRecord(username, secrets.protect(secret, username, password))
+        val key = SealedInfo.key(keyset)
+        val whole = try {
+            SealedInfo.open(info, key, username)
+        } catch (e: NamesDamaged) {
+            null                                        // said at the unlock that follows
+        }
+        val kept = replaceRecovery(username, whole ?: JsonObject(emptyMap()), sealedRecovery,
+            ac.signRecovery(keyset, username, sealedRecovery))
+        val record = secrets.protect(secret, username, password)
+        if (whole == null) writeSecretRecord(username, record)
+        else synchronized(infoLock) { writeInfo(username, kept.with("secret_key" to record), key) }
     }
 
     /** Remove the account's folder, and its device key. The caller has checked the password. */
@@ -397,6 +492,9 @@ fun String.fromHex(): ByteArray {
     return chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 }
 
+/** The master password of ``account`` was typed and was right: only [Account.prove] makes one. */
+class MasterProof internal constructor(val account: Account)
+
 /** An unlocked account: its keys in memory, its files on disk (accounts.Account). */
 class Account internal constructor(
     val store: AccountStore,
@@ -431,7 +529,8 @@ class Account internal constructor(
 
     val fingerprint: String get() = ac.ownFingerprint(keyset)
     val signingKey: String get() = ac.b64(ac.signingKeyOf(keyset))
-    val secretKeyText: String get() = ac.formatSecretKey(secret)
+    /** Not for the app: [emergencyKit] asks for the master password. */
+    internal val secretKeyText: String get() = ac.formatSecretKey(secret)
 
     private val namesKey = SealedInfo.key(keyset)
 
@@ -464,6 +563,17 @@ class Account internal constructor(
 
     // -- other people ------------------------------------------------------
     /**
+     * ``name`` as this phone has it among its contacts. A server knows a name
+     * in any letter case; so do the contacts here, or "BOB" would be a
+     * stranger beside a known "bob".
+     */
+    private fun spelling(name: String): String {
+        val seen = info.obj("fingerprints_seen") ?: return name
+        if (name in seen) return name
+        return seen.keys.firstOrNull { it.lowercase() == name.lowercase() } ?: name
+    }
+
+    /**
      * Another account's keys. The post-quantum keys are kept only once their
      * signatures checked out (AccountSync.lookupContact); null if none.
      */
@@ -472,7 +582,7 @@ class Account internal constructor(
 
     /** The keys this device has seen for another account, or null. */
     fun contact(name: String): Contact? {
-        val found = info.obj("fingerprints_seen")?.obj(name) ?: return null
+        val found = info.obj("fingerprints_seen")?.obj(spelling(name)) ?: return null
         return try {
             Contact(ac.unb64(found.text("public_key"), "key"), ac.unb64(found.text("signing_key"), "key"),
                 found.flag("verified"),
@@ -494,8 +604,37 @@ class Account internal constructor(
             fields["mlkem_public"] = JsonPrimitive(ac.b64(mlkemPublic))
             fields["mldsa_public"] = JsonPrimitive(ac.b64(mldsaPublic))
         }
-        val seen = (info.obj("fingerprints_seen") ?: JsonObject(emptyMap())).with(name to JsonObject(fields))
+        val seen = (info.obj("fingerprints_seen") ?: JsonObject(emptyMap())).with(spelling(name) to JsonObject(fields))
         writeInfo(info.with("fingerprints_seen" to seen))
+    }
+
+    // Who may get a vault's key: the members this user gave access to, or
+    // confirmed, on this phone. A list per vault, name -> fingerprint, in the
+    // vault's record (sealed). Never filled from what a server says.
+    fun confirmedMembers(vaultId: String): Map<String, String> =
+        vaultRecord(vaultId).obj("confirmed_members").orEmpty()
+            .mapNotNull { (n, f) -> (f as? JsonPrimitive)?.contentOrNull?.let { n to it } }.toMap()
+
+    private fun writeConfirmed(vaultId: String, kept: Map<String, String>) =
+        markVault(vaultId, "confirmed_members" to JsonObject(kept.mapValues { JsonPrimitive(it.value) }))
+
+    /** The user saw this fingerprint and wants them in this vault. */
+    internal fun confirmMember(vaultId: String, name: String, fingerprint: String) = writeConfirmed(vaultId,
+        confirmedMembers(vaultId).filterKeys { it.lowercase() != name.lowercase() } + (name to fingerprint))
+
+    /** Whoever is not in ``names`` is no member any more: should they come back, the user is asked again. */
+    internal fun keepConfirmed(vaultId: String, names: Collection<String>) {
+        val still = names.map { it.lowercase() }.toSet()
+        val before = confirmedMembers(vaultId)
+        val kept = before.filterKeys { it.lowercase() in still }
+        if (kept != before) writeConfirmed(vaultId, kept)
+    }
+
+    /** Is this member confirmed for this vault, with the keys this phone has for them now? */
+    fun memberConfirmed(vaultId: String, name: String): Boolean {
+        val seen = contact(name) ?: return false
+        val told = confirmedMembers(vaultId).entries.firstOrNull { it.key.lowercase() == name.lowercase() } ?: return false
+        return told.value == ac.accountFingerprint(seen.publicKey, seen.signingKey, seen.mlkemPublic, seen.mldsaPublic)
     }
 
     fun signingKeyFor(name: String): ByteArray? =
@@ -558,7 +697,9 @@ class Account internal constructor(
         } else ac.wrapKey(ac.publicKeyOf(keyset), key, vaultId, username, fmt)
 
     // -- its vaults --------------------------------------------------------
-    private fun extra(): JsonObject = info.obj("vaults") ?: JsonObject(emptyMap())
+    /** An id written another way ("AB...") would name another vault's files, the personal one's too: left out. */
+    private fun extra(): JsonObject = JsonObject(info.obj("vaults").orEmpty()
+        .filterKeys { AccountStore.validVaultId(it) && it != personalId })
 
     /** The personal vault first, then the others by name. */
     fun vaultIds(): List<String> {
@@ -572,6 +713,61 @@ class Account internal constructor(
     fun vaultRole(vaultId: String?): String {
         if (vaultId == null || vaultId == personalId) return AccountStore.ROLE_OWNER
         return vaultRecord(vaultId).text("role")?.takeIf { it in AccountStore.ROLES } ?: AccountStore.ROLE_OWNER
+    }
+
+    /** Did this account make this vault, or was it ever its owner? Such a vault is never deleted because of what a server says. */
+    fun wasOwner(vaultId: String): Boolean =
+        vaultRole(vaultId) == AccountStore.ROLE_OWNER || vaultRecord(vaultId).flag("was_owner")
+
+    // -- the keys a vault has had --------------------------------------------
+    // info["vault_keys_seen"]: vault id -> {"generation": the key generation
+    // last held, "keys": every key held, as ac.vaultKeyId, the newest last}.
+    // It stays when the vault goes, so that a server cannot take a vault away
+    // and bring it back under a key a removed member has.
+    private class KeysSeen(val generation: Long, val keys: List<String>) {
+        fun json() = JsonObject(mapOf("generation" to JsonPrimitive(generation),
+            "keys" to JsonArray(keys.map { JsonPrimitive(it) })))
+    }
+
+    private fun keysSeen(vaultId: String): KeysSeen {
+        val found = info.obj("vault_keys_seen")?.obj(vaultId)
+        var generation = found?.long("generation") ?: 0L
+        val keys = (found?.get("keys") as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toMutableList()
+        if (vaultId in extra()) {
+            // The key held now counts, also one from before this list was kept
+            // or one that an older SecretSpace took meanwhile.
+            val file = try {
+                vaultFile(vaultId)
+            } catch (e: CryptoError) {
+                return KeysSeen(generation, keys)
+            }
+            val held = ac.vaultKeyId(vaultId, file.vaultKey)
+            if (held !in keys) keys += held
+            if (held == keys.last()) generation = file.generation
+        }
+        return KeysSeen(generation, keys)
+    }
+
+    /**
+     * Is ``key`` one this vault had before? By its place in the list, and by
+     * its generation: a lower one is only taken with the very key that was
+     * last held (a vault put on a server again starts at 0 with it).
+     */
+    internal fun keyIsOld(vaultId: String, key: ByteArray, generation: Long): Boolean {
+        val seen = keysSeen(vaultId)
+        val offered = ac.vaultKeyId(vaultId, key)
+        if (offered in seen.keys.dropLast(1)) return true
+        return seen.keys.isNotEmpty() && offered != seen.keys.last() && generation < seen.generation
+    }
+
+    /** info["vault_keys_seen"] with what is held of this vault now, and with ``key`` as its newest. */
+    private fun withKeySeen(vaultId: String, key: ByteArray? = null, generation: Long = 0): JsonObject {
+        var seen = keysSeen(vaultId)
+        if (key != null) {
+            val offered = ac.vaultKeyId(vaultId, key)
+            seen = KeysSeen(generation, if (offered in seen.keys) seen.keys else seen.keys + offered)
+        }
+        return (info.obj("vault_keys_seen") ?: JsonObject(emptyMap())).with(vaultId to seen.json())
     }
 
     fun needsNewerApp(vaultId: String?) = (vaultId ?: personalId) in tooNew
@@ -618,7 +814,10 @@ class Account internal constructor(
         return extra().any { (id, r) -> id != exceptId && (r as? JsonObject)?.text("name")?.lowercase() == wanted }
     }
 
-    private fun writeVaults(extra: JsonObject) = writeInfo(info.with("vaults" to extra))
+    private fun writeVaults(extra: JsonObject, keysSeen: JsonObject? = null) {
+        val fresh = info.with("vaults" to extra)
+        writeInfo(if (keysSeen == null) fresh else fresh.with("vault_keys_seen" to keysSeen))
+    }
 
     /** A further vault, empty, made on this device; its key wrapped to this account. */
     fun createVault(name: String): VaultFile {
@@ -633,21 +832,55 @@ class Account internal constructor(
         writeVaults(extra().with(made.hex to JsonObject(mapOf(
             "name" to JsonPrimitive(clean), "wrapped_key" to JsonPrimitive(wrapped),
             "created_at" to JsonPrimitive(Disk.utcNow()), "on_server" to JsonPrimitive(false),
-            "key_signer" to JsonPrimitive(username),
-        ))))
+            "key_signer" to JsonPrimitive(username), "was_owner" to JsonPrimitive(true),
+        ))), withKeySeen(made.hex, key))
         vaultKeys[made.hex] = key
+        return made
+    }
+
+    /**
+     * This phone's copy of a vault as a new vault: a new id, a new key, the
+     * same name and entries. For a vault whose id the server has for another
+     * one. Its entries get new ids too (the other vault may have the same),
+     * and the change log stays behind: its lines are signed for the old vault
+     * (accounts.renew_vault).
+     */
+    internal fun renewVault(vaultId: String): VaultFile {
+        requireNames()
+        val old = vaultFile(vaultId)
+        val data: Obj = LinkedHashMap(old.load())
+        data.remove(Changelog.CHANGES_KEY)
+        data.remove(Changelog.SEALS_KEY)
+        data["accounts"] = Entries.accountsOf(data).map { entry ->
+            LinkedHashMap(entry).also { it["id"] = Entries.newId(); it.remove(Entries.MOVED_KEY) }
+        }.toMutableList<Any?>()
+        val id = ac.newVaultId()
+        val key = ac.newVaultKey()
+        val made = VaultFile(vaultsFolder, id, key, old.name, false)
+        made.save(data)
+        writeVaults(extra().without(vaultId).with(made.hex to JsonObject(mapOf(
+            "name" to JsonPrimitive(old.name), "wrapped_key" to JsonPrimitive(wrapForSelf(key, id)),
+            "created_at" to JsonPrimitive(Disk.utcNow()), "on_server" to JsonPrimitive(false),
+            "key_signer" to JsonPrimitive(username), "was_owner" to JsonPrimitive(true),
+        ))), withKeySeen(made.hex, key))
+        vaultKeys[made.hex] = key
+        vaultKeys.remove(vaultId)
+        old.removeFiles()
         return made
     }
 
     /**
      * A vault the server holds for this account that this device does not
      * have yet. Its key must open with this account's and its name with the
-     * vault's key, or nothing is written.
+     * vault's key, or nothing is written. [OldKey] for a key the vault had
+     * before.
      */
     fun adoptVault(vaultId: String, wrappedKey: String, sealedName: String, role: String = AccountStore.ROLE_OWNER,
                    keyGeneration: Int = 0, members: Int = 1): VaultFile {
+        require(AccountStore.validVaultId(vaultId) && vaultId !in vaultIds()) { "its id is not one for a new vault" }
         val raw = vaultId.fromHex()
         val key = ac.unwrapKey(keyset, wrappedKey, raw, username)
+        if (keyIsOld(vaultId, key, keyGeneration.toLong())) throw OldKey()
         val base = AccountStore.cleanVaultName(ac.openVaultName(key, raw, sealedName))
         var name = base
         var n = 2
@@ -656,23 +889,25 @@ class Account internal constructor(
             "name" to JsonPrimitive(name), "wrapped_key" to JsonPrimitive(wrappedKey),
             "created_at" to JsonPrimitive(Disk.utcNow()), "on_server" to JsonPrimitive(true),
             "role" to JsonPrimitive(if (role in AccountStore.ROLES) role else AccountStore.ROLE_OWNER),
+            "was_owner" to JsonPrimitive(role != AccountStore.ROLE_EDITOR && role != AccountStore.ROLE_READER),
             "key_generation" to JsonPrimitive(keyGeneration), "members" to JsonPrimitive(maxOf(1, members)),
-        ))))
+        ))), withKeySeen(vaultId, key, keyGeneration.toLong()))
         vaultKeys[vaultId] = key
         return vaultFile(vaultId)
     }
 
-    /** The vault has a new key: take it, and put this device's copy under it. */
+    /** The vault has a new key: take it, and put this device's copy under it. [OldKey] for one it had before. */
     fun rekeyVault(vaultId: String, wrappedKey: String, generation: Int) {
         if (vaultId == personalId || vaultId !in extra()) throw IllegalArgumentException("That vault has no key to change.")
         val newKey = ac.unwrapKey(keyset, wrappedKey, vaultId.fromHex(), username)
+        if (keyIsOld(vaultId, newKey, generation.toLong())) throw OldKey()
         val old = vaultFile(vaultId)
         val data = if (old.hasFile) runCatching { old.load() }.getOrNull() else null
         val base = old.loadBase()
         // What each member's copy of the old key was is no longer known.
         writeVaults(extra().with(vaultId to vaultRecord(vaultId).with(
             "wrapped_key" to JsonPrimitive(wrappedKey), "key_generation" to JsonPrimitive(generation))
-            .without("wrap_kinds")))
+            .without("wrap_kinds")), withKeySeen(vaultId, newKey, generation.toLong()))
         vaultKeys[vaultId] = newKey
         val new = vaultFile(vaultId)
         if (data != null) new.save(data) else old.removeFiles()
@@ -692,15 +927,20 @@ class Account internal constructor(
             "rename_pending" to JsonPrimitive(pending && record.flag("on_server")))))
     }
 
+    /** An owner's vault stays marked ``was_owner``, whatever the role becomes. */
     fun markVault(vaultId: String, vararg flags: Pair<String, JsonElement>) {
         if (vaultId !in extra()) return
-        writeVaults(extra().with(vaultId to vaultRecord(vaultId).with(*flags)))
+        var record = vaultRecord(vaultId)
+        if (wasOwner(vaultId) || flags.any { it.first == "role" && (it.second as? JsonPrimitive)?.contentOrNull == AccountStore.ROLE_OWNER }) {
+            record = record.with("was_owner" to JsonPrimitive(true))
+        }
+        writeVaults(extra().with(vaultId to record.with(*flags)))
     }
 
     fun deleteVault(vaultId: String) {
         if (vaultId == personalId || vaultId !in extra()) throw IllegalArgumentException("That vault cannot be deleted.")
         val target = vaultFile(vaultId)
-        writeVaults(extra().without(vaultId))
+        writeVaults(extra().without(vaultId), withKeySeen(vaultId))      // the keys it had stay known: see keyIsOld
         vaultKeys.remove(vaultId)
         target.removeFiles()
     }
@@ -727,8 +967,12 @@ class Account internal constructor(
             "url" to JsonPrimitive(after), "ca_file" to JsonPrimitive(caFile)))))
         if (after != before && !Servers.same(after, before)) {
             val serverOnly = setOf("on_server", "gone_from_server", "rename_pending", "role", "key_generation", "members",
-                "wrap_kinds")
-            fresh = fresh.with("vaults" to JsonObject(extra().mapValues { (_, record) ->
+                "wrap_kinds", "id_taken", "confirmed_members", "check_members")
+            // (The same name there is another person's account, so nobody is confirmed as a member. Key generations
+            // start again there; the keys the vaults had stay known.)
+            val known = info.obj("vault_keys_seen").orEmpty().keys + extra().keys
+            fresh = fresh.with("vault_keys_seen" to JsonObject(known.associateWith { KeysSeen(0, keysSeen(it).keys).json() }),
+                "vaults" to JsonObject(extra().mapValues { (_, record) ->
                 JsonObject((record as? JsonObject ?: JsonObject(emptyMap())).filterKeys { it !in serverOnly })
             })).without("pq_published").without("pq_keys_seen")     // that server had the PQ keys
         }
@@ -750,6 +994,21 @@ class Account internal constructor(
         loginKey = login
     }
 
+    /**
+     * The master password typed again, for what gives the account away: a
+     * plain-text export, the Emergency Kit, a new recovery phrase (5.4.0).
+     */
+    fun prove(password: String): MasterProof {
+        if (!checkPassword(password)) throw IllegalArgumentException("That is not the master password.")
+        return MasterProof(this)
+    }
+
+    /** The Emergency Kit again, with the server it is on. */
+    fun emergencyKit(proof: MasterProof): String {
+        require(proof.account === this) { "That is another account." }
+        return kitText(username, secretKeyText, server?.text("url"))
+    }
+
     fun checkPassword(password: String): Boolean = try {
         ac.unlockAccount(username, password, secret, Disk.readText(store.path(username, AccountStore.KEYSET_FILE)))
         true
@@ -757,11 +1016,26 @@ class Account internal constructor(
         false
     }
 
-    fun setRecovery(sealedRecovery: String) =
-        Disk.writeText(store.path(username, AccountStore.RECOVERY_FILE), sealedRecovery)
+    /**
+     * A new recovery copy made on this phone (a new phrase); the old copy is
+     * replaced, not kept: it would still open with the old phrase.
+     */
+    fun setRecovery(sealedRecovery: String) {
+        val fresh = store.replaceRecovery(username, info, sealedRecovery, ac.signRecovery(keyset, username, sealedRecovery))
+        if (!namesDamaged) writeInfo(fresh)
+    }
 
-    fun sealedFiles(): Map<String, String> = mapOf(
-        "keyset" to Disk.readText(store.path(username, AccountStore.KEYSET_FILE)),
-        "recovery" to Disk.readText(store.path(username, AccountStore.RECOVERY_FILE)),
-    )
+    /** The recovery copy the server has, as far as it can be believed ([AccountStore.receiveRecovery]). */
+    internal fun takeRecovery(sealedRecovery: String?, signature: String?) {
+        val fresh = store.receiveRecovery(username, keyset, info, sealedRecovery, signature)
+        if (fresh != info) writeInfo(fresh)
+    }
+
+    /** What a server keeps so another device can sign in; ``recovery_sig`` is "" when this phone cannot vouch for the copy. */
+    fun sealedFiles(): Map<String, String> {
+        val recovery = store.readOptional(store.path(username, AccountStore.RECOVERY_FILE))
+        val signature = info.text("recovery_sig") ?: ""
+        return mapOf("keyset" to Disk.readText(store.path(username, AccountStore.KEYSET_FILE)), "recovery" to recovery,
+            "recovery_sig" to if (ac.recoverySigned(keyset, username, recovery, signature)) signature else "")
+    }
 }

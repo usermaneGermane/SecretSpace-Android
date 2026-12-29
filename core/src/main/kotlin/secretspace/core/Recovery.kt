@@ -50,17 +50,21 @@ object Recovery {
                     "login_key" to JsonPrimitive(ac.b64(loginKey)),
                     "keyset" to JsonPrimitive(sealedKeyset),
                     "recovery" to JsonPrimitive(sealedRecovery),
+                    "recovery_sig" to JsonPrimitive(ac.signRecovery(opened.keyset, username, sealedRecovery)),
                 )))
                 // The server holds the new keys; this phone takes them from there as a sign-in does.
-                return try {
+                val account = try {
                     AccountSync.signIn(store, url, ca, username, password, secretKeyText).account
                 } catch (e: Exception) {
                     throw SyncError("The account was recovered on the server, but this phone could not sign in " +
                         "afterwards (${e.message}). Use “Sign in from a server” with the new master password " +
                         "and the new Emergency Kit.")
                 }
+                // Made here, whether or not the server keeps its signature: the copy of the old phrase goes.
+                account.setRecovery(sealedRecovery)
+                return account
             }
-            store.replaceKeys(username, sealedKeyset, sealedRecovery, secret, password)
+            store.replaceKeys(username, sealedKeyset, sealedRecovery, secret, password, opened.keyset)
             return store.unlock(username, password)
         }
     }
@@ -75,17 +79,17 @@ object Recovery {
         var name = username.trim()
         require(name.isNotEmpty()) { "Enter the account name." }
         ac.phraseToEntropy(phrase)                                 // typos first, offline
-        val sealed: String
+        val sealed: String?
         val server: JsonObject?
         val local: Boolean
         if (store.accountExists(name)) {
-            sealed = store.readRecoveryCopy(name)
+            sealed = null                                          // this phone's own (recoverHere)
             server = store.readAnyInfo(name).obj("server")?.takeIf { !it.text("url").isNullOrEmpty() }
             local = true
         } else {
             val address = url.trim().trimEnd('/')
             require(address.isNotEmpty()) { "This phone has no account “$name”. Enter the address of the server it is on." }
-            require(address.startsWith("http://") || address.startsWith("https://")) {
+            require(listOf("http://", "https://").any { address.startsWith(it, ignoreCase = true) }) {
                 "The server address starts with http:// or https://."
             }
             val remote = AccountServer(address, caFile)
@@ -100,7 +104,7 @@ object Recovery {
             local = false
         }
         val keyset = try {
-            ac.recoverAccount(name, phrase, sealed)
+            if (sealed == null) store.recoverHere(name, phrase) else ac.recoverAccount(name, phrase, sealed)
         } catch (e: CryptoError) {
             if (!(local && server != null)) throw e
             // The phrase may have been changed on another device: the server has the newest copy.
@@ -124,8 +128,13 @@ object Recovery {
             ac.sealRecovery(phrase, opened.username, opened.keyset))
     }
 
-    /** A new phrase for an open account: shown first, then [save] makes it the one (the PC's NewPhrase). */
-    class NewPhrase(val account: Account) {
+    /**
+     * A new phrase for an open account: shown first, then [save] makes it the
+     * one (the PC's NewPhrase). Whoever has these words has the account, so it
+     * takes the master password again ([Account.prove]).
+     */
+    class NewPhrase(proof: MasterProof) {
+        val account: Account = proof.account
         val recoveryPhrase: String = ac.newRecoveryPhrase()
 
         fun save() {
@@ -137,7 +146,7 @@ object Recovery {
                         "The server cannot take a new recovery phrase yet: it needs SecretSpace Server 2.0.0 or " +
                             "newer. Nothing was changed.",
                     )
-                    remote.putRecovery(sealed)
+                    remote.putRecovery(sealed, ac.signRecovery(account.keyset, account.username, sealed))
                 } finally {
                     remote.logout()
                 }
@@ -177,8 +186,18 @@ fun kitText(username: String, secretKeyText: String, serverUrl: String?, created
  * A delay after repeated wrong master passwords at the unlock screen (the
  * PC's lockout.py): a speed bump against someone holding the phone, not a
  * boundary -- the account files are what the key derivation protects.
+ *
+ * The time is the phone's running time (5.4.0), so changing the date does not
+ * end the wait. After a restart only the time since then counts; a record
+ * that cannot be right (from before 5.4.0, or later than now) waits in full.
  */
-class Lockout(private val file: File, private val clock: () -> Long = { System.currentTimeMillis() / 1000 }) {
+class Lockout(
+    private val file: File,
+    /** Which start of the phone this is: [clock] begins again at each. */
+    private val boot: () -> Long = { 0 },
+    /** Seconds since the phone started, never the date, which anyone holding the phone can change. */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000_000 },
+) {
     companion object {
         /** Wrong attempts allowed before any delay. */
         const val FREE_ATTEMPTS = 3
@@ -199,8 +218,12 @@ class Lockout(private val file: File, private val clock: () -> Long = { System.c
 
     /** Seconds still to wait, or 0. */
     fun remaining(username: String): Int {
-        val until = (entry(username)?.get("until") as? JsonPrimitive)?.content?.toDoubleOrNull() ?: return 0
-        return maxOf(0, Math.round(until - clock()).toInt())
+        val entry = entry(username) ?: return 0
+        fun number(key: String) = (entry[key] as? JsonPrimitive)?.content?.toLongOrNull()
+        val wait = penaltyFor(failures(username))
+        val now = clock()
+        val from = number("at")?.takeIf { number("boot") == boot() && it <= now } ?: 0L
+        return (wait - (now - from)).coerceIn(0L, wait.toLong()).toInt()
     }
 
     fun failures(username: String): Int =
@@ -211,7 +234,7 @@ class Lockout(private val file: File, private val clock: () -> Long = { System.c
         val failures = failures(username) + 1
         val wait = penaltyFor(failures)
         Disk.writeText(file, JsonObject(load() + (username to JsonObject(mapOf(
-            "failures" to JsonPrimitive(failures), "until" to JsonPrimitive(clock() + wait))))).toString())
+            "failures" to JsonPrimitive(failures), "at" to JsonPrimitive(clock()), "boot" to JsonPrimitive(boot()))))).toString())
         return wait
     }
 

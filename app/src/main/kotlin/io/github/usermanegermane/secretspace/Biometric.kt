@@ -40,10 +40,20 @@ import javax.crypto.spec.SecretKeySpec
  * process; only the Keystore key opens it, and that key never leaves the
  * phone's secure hardware. The plain password is never written anywhere.
  * Locking keeps the copy. It is deleted when the feature is turned off, the
- * account is removed, the key stops working (a new fingerprint, a reset
- * screen lock: Android invalidates it), or the copy turns out to hold an
+ * account is removed, the key stops working (Android invalidates it), or the
+ * copy turns out to hold an
  * old master password (changed on another device); a master password change
  * on this phone replaces it. The rules themselves are [BiometricRules].
+ *
+ * When Android invalidates the key: on Android 8 to 10, where only a
+ * fingerprint opens it, when a fingerprint is added or the screen lock is
+ * removed. From Android 11 on the phone's PIN opens it too, and Android then
+ * binds the key to the screen lock alone ("If both biometric and credential
+ * are accepted, then just use the root sid": addSids in AOSP's
+ * KeymasterUtils and KeyStore2ParameterUtils): a fingerprint added later
+ * opens SecretSpace as well, setInvalidatedByBiometricEnrollment has no
+ * effect, and only removing the screen lock ends the key. Whoever can add a
+ * fingerprint knows the PIN, which opens it anyway.
  */
 object Biometric {
     private const val PREFS = "unlock"

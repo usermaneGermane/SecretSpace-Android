@@ -744,6 +744,38 @@ object AccountCrypto {
     fun sealRecovery(phrase: String, username: String, keyset: Map<String, String>): String =
         sealKeyset(recoveryKey(phrase, username), keyset, ByteArray(SALT_LEN), KDF_NONE, 0, 0, 0)
 
+    /** What ``recovery_sig`` covers: whose recovery copy, and which one (account_crypto.recovery_message). */
+    fun recoveryMessage(username: String, sealedRecovery: String): ByteArray =
+        ("[" + listOf("SecretSpace4 recovery copy", username, sha256(sealedRecovery.toByteArray(Charsets.UTF_8)).toHex())
+            .joinToString(",") { AccountSync.pyString(it) } + "]").toByteArray(Charsets.US_ASCII)
+
+    /**
+     * ``recovery_sig``: the account vouches for a recovery copy it just made,
+     * so its other devices know it from junk a server made up. Ed25519 only,
+     * so that every device can check it: it protects no secret, the copy
+     * opens with the 12 words alone.
+     */
+    fun signRecovery(keyset: Map<String, String>, username: String, sealedRecovery: String): String =
+        sign(keyset, recoveryMessage(username, sealedRecovery))
+
+    /** Is ``signature`` this account's own over this recovery copy? */
+    fun recoverySigned(keyset: Map<String, String>, username: String, sealedRecovery: String, signature: String): Boolean =
+        verify(signingKeyOf(keyset), recoveryMessage(username, sealedRecovery), signature)
+
+    /** No recovery copy is near this long (one is under 1 KB). */
+    const val MAX_RECOVERY_CHARS = 16 * 1024
+
+    /** Does this look like a recovery copy? (Whether it opens, only the 12 words can tell.) */
+    fun isRecoveryCopy(sealed: String?): Boolean = try {
+        sealed != null && sealed.length <= MAX_RECOVERY_CHARS && keysetHeader(sealed).kdf == KDF_NONE
+    } catch (e: CryptoError) {
+        false
+    }
+
+    /** A vault key's name in the list of keys a vault has had ([Account.keyIsOld]). It says nothing about the key. */
+    fun vaultKeyId(vaultId: String, vaultKey: ByteArray): String =
+        sha256(NOW.label("vault key id|"), vaultId.toByteArray(Charsets.US_ASCII), vaultKey).toHex().take(32)
+
     fun recoveryProof(keyset: Map<String, String>): ByteArray =
         unb64(completeKeyset(keyset)["recovery_proof"], "recovery proof")
 

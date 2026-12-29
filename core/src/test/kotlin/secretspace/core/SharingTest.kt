@@ -12,6 +12,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -146,8 +147,14 @@ class SharingTest {
         assertEquals(emptyList(), back.vaultList!!.removed)
     }
 
-    /** Owner 2026-11-29: a removed member's copy, put back by 0.12, made every Sync fail; now it goes. */
-    @Test fun aRemovedMembersPutBackCopyGoesAtTheNextSync() {
+    /**
+     * A copy whose id the server has for a vault of somebody else (a removed
+     * member's, put back by 0.12, is one): it must not make every Sync fail.
+     * Until 5.3 it was deleted here; only the server says whose it is, so from
+     * 5.4.0 (SEC-69) it is kept, marked, and goes on the server only as a new
+     * vault, if the user says so.
+     */
+    @Test fun aCopyTheServerHasAnotherVaultForIsKept() {
         if (System.getenv("SECRETSPACE_LAB_REQUIRED") == "1") assertNotNull(labFile, "the lab server did not start")
         assumeTrue(labFile != null, "no lab server (tools/lab_server.py)")
         val dave = lab["dave"]!!.jsonObject.mapValues { it.value.jsonPrimitive.content }
@@ -162,10 +169,15 @@ class SharingTest {
         pc("remove", mapOf("who" to "bob", "name" to "Bob's crate", "member" to "dave"))
         open.putVaultBack(crate)                    // what 0.12's Put back did to the kept copy
         val report = sync(open)
-        assertEquals(listOf("Bob's crate"), report.vaultList!!.removed)
+        assertEquals(listOf("Bob's crate"), report.vaultList!!.gone)
+        assertEquals(emptyList(), report.vaultList!!.removed)
         assertEquals(emptyList(), report.vaultList!!.uploaded)
-        assertFalse(crate in open.account.vaultIds())
-        assertFalse(crate in open.data)
-        assertEquals(emptyList(), sync(open).vaultList!!.removed)
+        assertEquals(listOf("Crate"), Entries.accountsOf(open.data.getValue(crate)).map { it["site"] })
+        assertEquals(emptyList(), sync(open).vaultList!!.gone)
+        val fresh = open.putVaultBack(crate)
+        assertNotEquals(crate, fresh)
+        assertEquals(listOf("Bob's crate"), sync(open).vaultList!!.uploaded)
+        assertEquals(listOf("Crate"), sitesIn(pcVaults("dave")["Bob's crate"]))
+        assertEquals<List<Any?>?>(listOf("bob"), Py.asList(pc("members", mapOf("who" to "bob", "name" to "Bob's crate"))["members"]))
     }
 }

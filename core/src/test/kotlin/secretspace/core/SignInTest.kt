@@ -115,8 +115,10 @@ class SignInTest {
         }
         reconcile()                                     // as it is: nothing to say
 
-        // This phone holds generation 5; the server's 0 can only be a lie or an old backup.
-        account.markVault(team, "key_generation" to JsonPrimitive(5))
+        // The key was changed since (generation 5); the server's key of generation 0 can only be a lie or an old backup.
+        // (5.4.0: the very key held here at a lower generation is fine, a vault put on the server again: HostileServerTest.)
+        account.rekeyVault(team, AccountCrypto.wrapKey(AccountCrypto.publicKeyOf(account.keyset), AccountCrypto.newVaultKey(),
+            team.fromHex(), account.username), 5)
         val older = assertFailsWith<KeyNotTrusted> { reconcile() }
         assertContains(older.message!!, "older key")
 

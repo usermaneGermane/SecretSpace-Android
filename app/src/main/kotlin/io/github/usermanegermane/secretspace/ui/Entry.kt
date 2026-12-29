@@ -38,6 +38,7 @@ import io.github.usermanegermane.secretspace.AppState
 import io.github.usermanegermane.secretspace.Clipboard
 import io.github.usermanegermane.secretspace.Screen
 import kotlinx.coroutines.delay
+import secretspace.core.MasterProof
 import secretspace.core.Changelog
 import secretspace.core.Passwords
 import secretspace.core.Py
@@ -208,11 +209,12 @@ private fun TotpCard(state: AppState, site: String, stored: String, onCopy: (Str
 /**
  * The master password, typed again before a 2FA value is shown: the entry's
  * code, and since 5.1.6 the edit screen's saved 2FA secret. Asked every time;
- * the fingerprint does not count. ``onOk`` runs only when it is right.
+ * the fingerprint does not count. Since 5.4.0 also before a plain-text export,
+ * the Emergency Kit and a new recovery phrase. ``onOk`` runs only when it is right.
  */
 @Composable
 fun MasterPasswordDialog(state: AppState, title: String, message: String, action: String,
-                         onDismiss: () -> Unit, onOk: () -> Unit) {
+                         onDismiss: () -> Unit, onOk: (MasterProof) -> Unit) {
     var password by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss, containerColor = Look.c.card, shape = Radius.dialog,
@@ -226,10 +228,9 @@ fun MasterPasswordDialog(state: AppState, title: String, message: String, action
             val typed = password
             onDismiss()
             state.run("Checking…") {
-                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    state.open?.account?.checkPassword(typed) == true
-                }
-                if (ok) onOk() else state.say("That is not the master password.")
+                val account = state.open?.account ?: return@run
+                val proof = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { account.prove(typed) }
+                if (state.open?.account === account) onOk(proof)            // not locked meanwhile
             }
         }, enabled = password.isNotEmpty()) },
         dismissButton = { QuietButton("Cancel", onDismiss) },

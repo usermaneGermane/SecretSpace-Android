@@ -44,10 +44,11 @@ change, so check each project's own website before you choose.
 ## In more detail
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 5.1.12: everything the PC app
+a password manager with its own sync server. **Version 5.4.0: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 5.1.12: [one vault no longer stops the sync of the others](#new-in-5112-one-vault-no-longer-stops-the-others);
+apps. New in 5.4.0: [security fixes](#new-in-540-security-fixes);
+in 5.1.12: [one vault no longer stops the sync of the others](#new-in-5112-one-vault-no-longer-stops-the-others);
 in 5.1.11: [the top buttons stay free during a sync](#new-in-5111-the-top-buttons-stay-free-during-a-sync);
 in 5.1.10: [servers on your own network, on Android 17](#new-in-5110-servers-on-your-own-network-on-android-17);
 in 5.1.9: [nothing saved for https on an http page](#new-in-519-nothing-saved-for-https-on-an-http-page);
@@ -92,7 +93,7 @@ on your own network. The iPhone app is a separate project.
 | 15. The finishing round: the 2FA code behind the master password, the shared mark, lint clean | done (0.12.0) |
 | 16. A removed member keeps no copy; Share in the vault menu too | done (0.13.0) |
 | 16a. Download goes straight to the APK, not to the release page | done (0.13.1) |
-| 16b. A removed vault put back by 0.12 no longer blocks Sync (it is deleted); Put back only for your own vaults | done (0.13.2) |
+| 16b. A removed vault put back by 0.12 no longer blocks Sync (it was deleted; from 5.4.0 it is kept and marked); Put back only for your own vaults | done (0.13.2) |
 | 16c. Removed from a shared vault? It goes right after unlock, every time, not at the next Sync | done (0.13.3) |
 | 17. 1.0.0: the first stable release, after the owner's test on a real phone (30 Nov 2026) | done (1.0.0) |
 | 18. Post-quantum protection, step 1: the switch, hybrid vault keys, the Members marks, Upgrade to post-quantum | done (1.1.0) |
@@ -109,6 +110,66 @@ on your own network. The iPhone app is a separate project.
 | 29. Vault and contact names in `account.json` are sealed; autofill by the saved host and its subdomains only, with the Public Suffix List | done (5.1.8) |
 | 30. Autofill on an `http://` page offers only entries saved for `http://`, as on the PC | done (5.1.9) |
 | 31. Android 17: the permission to reach a server on the local network, asked for when it is needed | done (5.1.10) |
+| 32. The fixes of the security review: a server cannot add members, delete your vaults or bring old keys back; autofill believes only checked browsers | done (5.4.0) |
+
+## New in 5.4.0: security fixes
+
+**Autofill believes only browsers it can check.** Android hands an autofill
+service whatever web site an app names, so any app could ask for the login of
+any site. Now a site counts only when a known browser names it, checked by its
+package name and its signing certificate together. The certificates come from
+Google Password Manager's
+[open list](https://www.gstatic.com/gpm-passkeys-privileged-apps/apps.json)
+and, for Fennec F-Droid, Cromite, IronFox and Iceraven, from
+[Bitwarden's](https://github.com/bitwarden/android) community list
+(`autofill/Browsers.kt`). Chrome, Firefox, Samsung Internet, Edge, Brave,
+Opera, Vivaldi, DuckDuckGo, Yandex, Vanadium and Chromium are among them.
+
+- **Any other app** gets what is saved for the app itself. If it named a site,
+  the window says so and why nothing is suggested for it; the search still
+  works, so a browser that is not on the list is not shut out.
+- **The window always names the app** that asks, and the site if it is known.
+- **The login fields' own page counts,** not the first one named on the screen.
+  Fields of different sites, or in a frame of another site, get nothing.
+- **On an `http://` page** the search does not fill a login saved for https
+  either; until now that was only a warning.
+
+**The master password again** before a plain-text export, before the
+Emergency Kit is saved and before a new recovery phrase, as on the PC.
+
+**Locking goes by the phone's running time,** not by the date: setting the
+clock back no longer keeps the app open or ends the wait after wrong
+passwords. A file picker or a permission question holds the lock off for three
+minutes at most (or for the time you set, if that is longer).
+
+**Keyboards** are asked not to learn from any field of the app and to suggest
+and correct nothing. It is a request: a keyboard can ignore it.
+
+**The server is trusted with less.** It keeps the list of a vault's members
+and answers what the phone asks, so the phone now checks more of it:
+
+- **A new vault key goes only to people you confirmed for that vault** on this
+  phone, by their fingerprint: when you share it with them, or in **Check the
+  members of this vault**. Knowing somebody from another vault is not enough.
+  A key change that happens by itself waits until every other member is
+  confirmed; the vault then says so in *Vaults*. A vault you shared before
+  5.4.0 needs this check once. Until now a server could add a member of its
+  own making and be given the next key.
+- **An answer about another name than the one asked for is refused,** and a
+  vault id that is not written as one is left out.
+- **A vault you made or ever owned is never deleted here** because the server
+  stops listing it, says you are only a member now, or has another vault with
+  its id. It stays, marked *Not on the server any more*, and you decide:
+  **Put it on the server again** or **Delete here**.
+- **An old vault key does not come back.** The phone remembers which keys a
+  vault has had, also after the vault is gone.
+- **A sync that replaces an entry keeps the replaced version** in the entry's
+  history, so an old copy handed out by the server takes no password away.
+- **The recovery copy is signed** by the account. A copy from the server
+  without a signature (servers and apps before 5.4) is taken, but the one from
+  before is kept beside it and the 12 words are tried on both.
+- **Answers have a size limit, and a redirect is not followed:** your login
+  goes only to the address you entered.
 
 ## New in 5.1.12: one vault no longer stops the others
 
@@ -183,8 +244,8 @@ what is filled in, or change the page to collect it. Now:
 - **The port still does not count**, and which host belongs to which entry is
   as in [5.1.8](#new-in-518-sealed-names-and-a-stricter-autofill).
 - **The window says it:** on such a page it shows *This page is not encrypted
-  (http). Logins saved for https are not offered here.* The search in it still
-  finds every entry: what you look for and tap yourself is filled.
+  (http). Logins saved for https are not filled here, not from the search
+  either.* *(Until 5.4.0 the search filled them.)*
 
 **What the phone cannot know.** Android does not always say if a page is
 encrypted. SecretSpace then never takes it for https: the host alone decides,
@@ -203,8 +264,8 @@ Browsers built on a recent Chromium do not ask an autofill service at all on
 an `http://` page, `http://localhost` excepted (seen with WebView 145). There
 "Fill from SecretSpace" does not come up; copy the login from the app.
 
-Also not known, on any version: whether the app that names a page is an honest
-browser (Android passes on what the app says), whether an https page's
+Whether the app that names a page is a browser is checked from 5.4.0 on
+([above](#new-in-540-security-fixes)). Not known, on any version: whether an https page's
 certificate was accepted after a warning, and, for a login form of an app,
 how the app sends the password on. A login field in a frame of its own counts
 too: if the page or one of its login fields is `http://`, the form is.
@@ -393,8 +454,9 @@ after your fingerprint, face or PIN, and that key never leaves the phone's
 secure hardware.
 
 Locking keeps it. It is deleted when the feature is turned off, the account
-is removed from the phone, a fingerprint is added or the screen lock is
-reset (Android then invalidates the key), or when it turns out to hold an
+is removed from the phone, the phone's screen lock is removed (Android then
+invalidates the key; on Android 8 to 10 also when a fingerprint is added), or
+when it turns out to hold an
 old master password (changed on another device and synced): then the app
 says *The master password was changed. Enter the new one.*, and unlocking
 with the new one seals that, so the fingerprint works again. Changing the
@@ -460,7 +522,8 @@ nothing).
   the sync.
 - **Your vaults upgrade themselves.** A vault you own whose key is still
   wrapped the classic way for someone gets a new, post-quantum key at your
-  sync by itself, once every member has post-quantum keys: the same as
+  sync by itself, once every member has post-quantum keys and *(from 5.4.0)*
+  is confirmed for that vault on this phone: the same as
   **Change key**, and the sync summary names it (*New post-quantum key
   for: …*). The *Upgrade to post-quantum* card in *Members* is gone.
 - **Signatures are required.** A vault key signed by someone whose
@@ -633,10 +696,13 @@ screen uses a colour of its own.
   master password is kept sealed to a key in the phone's secure hardware that
   works only after the phone has checked you (the sealed copy in the app's
   no-backup folder, for this phone only).
-  Adding a fingerprint to the phone turns it off again. Off until you turn
-  it on.
+  From Android 11 on, where the PIN works too, a fingerprint added to the
+  phone later opens SecretSpace as well: Android ties the key to the screen
+  lock, and whoever can add a fingerprint knows the PIN. On Android 8 to 10
+  adding one turns this off again. Off until you turn it on.
 - **Autofill** (Settings → Security → Autofill): in other apps and browsers
   that use Android's autofill, a login form offers "Fill from SecretSpace".
+  A web site is believed only from a browser the app can check *(5.4.0)*.
   Nothing leaves the vault until you tap it, unlock and pick the entry: the
   entries whose address is that site, or a site above it *(5.1.8)*, come first (on an `http://` page only those saved
   for `http://` *(5.1.9)*; an app is matched by
@@ -647,9 +713,9 @@ screen uses a colour of its own.
   where it lives; make one (it goes on the server at the next Sync), rename
   one you own, delete one (on the server first, so it disappears from your
   other devices; for every member if it is shared) or leave one someone
-  shared with you, both confirmed with the master password. A vault deleted
-  on another device is kept here, marked and not synced, until you delete
-  it here too or put it back. A vault on the account's server shows its
+  shared with you, both confirmed with the master password. A vault of yours
+  that is no longer on the server is kept here, marked and not synced, until
+  you delete it here too or put it on the server again. A vault on the account's server shows its
   short id under its status, *Vault ID  4c7f7ed9*, as the server's admin
   page lists it; tap or long-press it to copy the whole id.
 - **Sharing** (Vaults → Share, or ⋮ → Share on the vault you are in; Members on a vault shared with you), as
@@ -663,10 +729,11 @@ screen uses a colour of its own.
   right after the next unlock — the app asks the server every time, it is
   not a setting — and says *No longer shared with you, so removed from this
   device*; nothing else is synced by that check, and if the server cannot be
-  reached nothing changes and nothing is said. One you own is kept, and only
-  that one can be put back); **Change key**; **Check** a member whose fingerprint
-  this phone has not compared yet. The vault key reaches a member only
-  wrapped to their own key, signed by yours.
+  reached nothing changes and nothing is said. One you own or ever owned is
+  kept, and only that one can be put back); **Change key**; **Check** a member
+  you have not confirmed for this vault on this phone: they get no new key
+  until you do *(5.4.0)*. The vault key reaches a member only wrapped to their
+  own key, signed by yours.
 - **Activity** (menu → Activity, or Vaults → Activity), as the PC's Activity
   window: who changed what in a vault, newest first, in the PC's words
   (*dave changed the password of “Mail”*), each line's signature checked
@@ -689,7 +756,8 @@ screen uses a colour of its own.
   with notes and 2FA secrets. It says how many are new, skips duplicates,
   and names what the file holds that SecretSpace cannot store (custom
   fields, cards, attachments) before anything is added.
-- **Export** (menu → Export “…”), after a warning: CSV for another
+- **Export** (menu → Export “…”), after a warning and with the master password
+  *(5.4.0)*: CSV for another
   password manager (archived entries left out) or JSON with everything,
   byte for byte the files the PC writes.
 - An **address** is checked as on the PC (http and https; a bare
@@ -744,6 +812,9 @@ cryptography, sync), tested on a PC without a phone.
   the change log and moves: 169 merges and each way of settling them, with
   the clock and fresh ids replaced by counters on both sides so that every
   byte can be compared.
+- `HostileServerTest` plays a dishonest server, made up in memory: invented
+  members, answers about somebody else, old keys, vaults that vanish, junk
+  instead of a recovery copy, redirects and endless replies *(5.4.0)*.
 - `tools/check_on_pc.py` goes the other way: the PC's code opens what the
   Kotlin code made.
 - **Post-quantum** (1.1): `make_vectors.py` also takes the PC's own

@@ -171,11 +171,12 @@ class BiometricRulesTest {
         assertTrue(manifest.contains("android:dataExtractionRules=\"@xml/no_backup\""))
     }
 
-    @Test fun theStartScreenAsksByItselfOncePerAppearanceWhenInFront() {
+    @Test fun theStartScreenAsksOnlyWhenItsButtonIsPressed() {
         val start = File("src/main/kotlin/io/github/usermanegermane/secretspace/ui/Start.kt").readText(Charsets.UTF_8)
-        assertTrue(start.contains("phase.isAtLeast(Lifecycle.State.RESUMED)"))
-        assertTrue(start.contains("askedFor == chosen"))
-        assertTrue(start.contains("askedFor = chosen"))
+        assertEquals(listOf("fun withFingerprint() {", "{ withFingerprint() }"),
+            Regex("""(fun |\{ )withFingerprint\(\) [{}]""").findAll(start).map { it.value }.toList())
+        assertEquals(1, start.split("Biometric.unlock(").size - 1)
+        assertFalse(start.contains("LaunchedEffect"))
         val fill = File("src/main/kotlin/io/github/usermanegermane/secretspace/autofill/FillActivity.kt").readText(Charsets.UTF_8)
         assertTrue(fill.contains("inFront && !asked && Biometric.canOpen("))
     }
