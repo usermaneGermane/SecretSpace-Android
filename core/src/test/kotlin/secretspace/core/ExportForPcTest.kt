@@ -18,7 +18,7 @@ import kotlin.test.Test
 class ExportForPcTest {
     @Test fun export() {
         val secret = ac.newSecretKey()
-        val (sealed, login) = ac.resealWithNewPassword("alex", ac.newKeyset(), "pässwörd ﬁ", secret, 1, 64, 1)
+        val (sealed, login, seed) = ac.resealWithNewPassword("alex", ac.newKeyset(), "pässwörd ﬁ", secret, 1, 64, 1)
         val keyset = ac.unlockAccount("alex", "pässwörd ﬁ", secret, sealed).keyset
         val id = ac.newVaultId()
         val key = ac.newVaultKey()
@@ -28,6 +28,14 @@ class ExportForPcTest {
             put("username", "alex"); put("password", "pässwörd ﬁ")
             put("secret_key_text", ac.formatSecretKey(secret)); put("sealed_keyset", sealed)
             put("login_key", ac.b64(login))
+            // 6.0: what signs a login, and a login, a new password and a recovery as this phone signs them
+            put("login_seed", ac.b64(seed)); put("login_public", ac.loginPublicOf(seed))
+            val told = listOf("alex", ac.b64(ac.randomBytes(56)), "ab".repeat(32), AccountServer.originOf("https://Pass.Example.com"))
+            fun message(what: String, extra: String) = ac.loginMessage(what, told[0], told[1], told[2], told[3], extra)
+            put("signed_fields", JsonArray(told.map { JsonPrimitive(it) }))
+            put("signed_login", ac.signLogin(seed, message(ac.LOGIN, "-")))
+            put("signed_login_key", ac.sign(keyset, message(ac.LOGIN_KEY, ac.loginPublicOf(seed))))
+            put("signed_recover", ac.sign(keyset, message(ac.RECOVER, ac.recoverExtra(ac.loginPublicOf(seed), sealed, "copy ✓"))))
             put("keyset", JsonObject(keyset.mapValues { JsonPrimitive(it.value) }))
             put("vault_id", ac.b64(id)); put("vault_key", ac.b64(key))
             put("wrapped", ac.wrapKey(ac.publicKeyOf(keyset), key, id, "alex"))

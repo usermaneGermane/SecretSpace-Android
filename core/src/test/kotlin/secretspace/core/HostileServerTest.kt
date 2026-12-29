@@ -65,18 +65,20 @@ class HostileServerTest {
             }
         }
 
-        override fun exchange(method: String, path: String, body: JsonElement?, headers: Map<String, String>): JsonObject =
-            world.lie("$method $path", who, answer(method, path, body as? JsonObject ?: JsonObject(emptyMap()), headers))
+        override fun exchange(method: String, path: String, body: JsonElement?, headers: Map<String, String>,
+                             signed: SignedBody?): JsonObject =
+            world.lie("$method $path", who, answer(method, path, (body ?: signed?.invoke("-")) as? JsonObject ?: JsonObject(emptyMap()), headers))
 
         private fun answer(method: String, path: String, body: JsonObject, headers: Map<String, String>): JsonObject {
             val ok = JsonObject(emptyMap())
             val part = path.removePrefix("/").split("/").map { URLDecoder.decode(it, "UTF-8") }
             fun text(key: String) = body.text(key) ?: ""
             if (path == "/health") return buildJsonObject {
-                put("version", JsonPrimitive("5.1.10")); put("api", JsonArray(listOf(JsonPrimitive(2))))
+                put("version", JsonPrimitive("6.0.0")); put("api", JsonArray(listOf(JsonPrimitive(2))))
                 put("features", JsonArray(listOf("vaults", "sharing", "recovery", "signed-keys", "format-2", "pq1", "pq2",
-                    "pq-only").map { JsonPrimitive(it) }))
+                    "pq-only", "login-sig").map { JsonPrimitive(it) }))
             }
+            if (path == "/v2/challenge") return JsonObject(mapOf("nonce" to JsonPrimitive("A".repeat(40))))
             if (path == "/v2/login") return JsonObject(mapOf("session" to JsonPrimitive("s")))
             if (path == "/v2/me") return JsonObject(world.accounts.getValue(who).mapValues { JsonPrimitive(it.value) } + mapOf(
                 "can_recover" to JsonPrimitive(true),

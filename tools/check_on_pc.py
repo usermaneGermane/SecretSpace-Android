@@ -15,15 +15,17 @@ import sys
 
 sys.path.insert(0, sys.argv[1])
 import account_crypto as ac                                    # noqa: E402
+import sync_client                                             # noqa: E402
 
 made = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
                                    "core", "build", "made-on-android.json"), encoding="utf-8"))
 b = lambda k: base64.b64decode(made[k])                        # noqa: E731
 secret = ac.parse_secret_key(made["secret_key_text"])
-keyset, login = ac.unlock_account(made["username"], made["password"], secret, made["sealed_keyset"])
+keyset, login, seed = ac.unlock_account(made["username"], made["password"], secret, made["sealed_keyset"])
 checks = {
     "keyset opens with the password": keyset == made["keyset"],
     "same login key": login == b("login_key"),
+    "same login seed and public key": (seed, ac.login_public_of(seed)) == (b("login_seed"), made["login_public"]),
     "current format": ac.keyset_format(made["sealed_keyset"]) is ac.NOW,
     "wrapped key opens": ac.unwrap_key(keyset, made["wrapped"], b("vault_id"), made["username"]) == b("vault_key"),
     "vault opens": ac.decrypt_vault(b("vault_key"), made["blob"], b("vault_id")) == made["data"],
@@ -32,6 +34,16 @@ checks = {
     "recovery copy opens": ac.recover_account(made["username"], made["phrase"], made["sealed_recovery"]) == keyset,
     "signature checks": ac.verify(ac.signing_key_of(keyset), b"hello", made["signature"]),
 }
+
+# -- 6.0 (DESIGN-SEC-6.0.md): what a login, a new password and a recovery sign on Android
+who, nonce, certificate, origin = made["signed_fields"]
+for what, key, extra in (
+        (ac.LOGIN, "signed_login", "-"), (ac.LOGIN_KEY, "signed_login_key", made["login_public"]),
+        (ac.RECOVER, "signed_recover", ac.recover_extra(made["login_public"], made["sealed_keyset"], "copy ✓"))):
+    message = ac.login_message(what, who, nonce, certificate, origin, extra)
+    checks[f"signed for {what!r} as the PC signs it"] = made[key] == (
+        ac.sign_login(seed, message) if what == ac.LOGIN else ac.sign(keyset, message))
+checks["the address as the PC signs it"] = origin == sync_client.origin_of("https://Pass.Example.com")
 
 # -- 5.1.7: a Secret Key record locked to the phone ("device") makes the PC ask for the Emergency Kit
 import secret_store                                            # noqa: E402

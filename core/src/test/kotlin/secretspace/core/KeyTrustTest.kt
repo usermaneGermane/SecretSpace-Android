@@ -35,7 +35,7 @@ class KeyTrustTest {
         val info = JsonObject(mapOf("format" to JsonPrimitive(2), "personal_vault" to JsonPrimitive("00".repeat(16))))
         store.accountDir("alex").mkdirs()
         store.writeInfo("alex", info, SealedInfo.key(owner))
-        return Account(store, "alex", info, owner, ByteArray(16), null)
+        return Account(store, "alex", info, owner, ByteArray(16), null, null)
     }
 
     private val noServer = AccountServer("http://127.0.0.1:9")

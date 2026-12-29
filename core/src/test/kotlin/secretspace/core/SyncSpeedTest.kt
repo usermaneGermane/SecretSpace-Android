@@ -73,10 +73,11 @@ class SyncSpeedTest {
         var before: ((String, String) -> Unit)? = null
         var hideListing = false
 
-        override fun request(method: String, path: String, body: JsonElement?, headers: Map<String, String>): JsonObject {
+        override fun request(method: String, path: String, body: JsonElement?, headers: Map<String, String>,
+                             signed: SignedBody?): JsonObject {
             before?.invoke(method, path)
             sent += "$method $path"
-            return super.request(method, path, body, headers)
+            return super.request(method, path, body, headers, signed)
         }
 
         override fun listed(vaultId: String): JsonObject? = if (hideListing) null else super.listed(vaultId)

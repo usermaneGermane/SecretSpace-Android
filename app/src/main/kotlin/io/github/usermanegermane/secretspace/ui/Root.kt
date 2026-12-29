@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import io.github.usermanegermane.secretspace.AppState
+import io.github.usermanegermane.secretspace.LoginQuestion
 import io.github.usermanegermane.secretspace.Screen
 
 /** Once per account, after 5.1.7 renewed how its Secret Key is kept. Only OK closes it. */
@@ -57,6 +58,15 @@ private fun NamesDamagedNotice(state: AppState) {
     )
 }
 
+/**
+ * The server says that it does not know this account's login any more: only the user can find out whether a backup
+ * from before 6.0 was put back.
+ */
+@Composable
+private fun LoginForgottenDialog(state: AppState) =
+    ConfirmDialog(LoginQuestion.TITLE, LoginQuestion.TEXT, LoginQuestion.YES, danger = true,
+        dismiss = { state.answerLogin(false) }, yes = { state.answerLogin(true) })
+
 /** The screen the state names, the line saying what runs, messages, and a sync's question. */
 @Composable
 fun Root(state: AppState) {
@@ -71,6 +81,7 @@ fun Root(state: AppState) {
     state.serverAway?.let { ServerAwayDialog(state, it) }
     LocalAccessDialogs(state.local)
     if (state.local.prompt != null || state.local.refused) Unit         // one dialog at a time
+    else if (state.loginQuestion != null) LoginForgottenDialog(state)
     else if (state.syncTrouble != null) SyncTroubleDialog(state, state.syncTrouble!!)
     else if (state.namesNotice && state.busy == null) NamesDamagedNotice(state)
     else if (state.phoneLockNotice && state.question == null && state.busy == null) PhoneLockNotice(state)

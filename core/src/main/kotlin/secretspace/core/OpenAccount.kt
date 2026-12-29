@@ -493,13 +493,14 @@ class OpenAccount(val account: Account) {
      * [SyncReport.failed] and the others go on; no answer from the server or
      * a refused login ends the sync.
      * Runs on a worker thread; ``decide`` may wait for the user.
+     * ``registerAgain``: as for [AccountSync.loggedIn].
      */
-    fun sync(server: AccountServer? = null, decide: (String, Merge.Result) -> Map<String, String>?): SyncReport {
+    fun sync(server: AccountServer? = null, registerAgain: Boolean = false, decide: (String, Merge.Result) -> Map<String, String>?): SyncReport {
         // One login and one server object (its HTTP client keeps connections
         // for the next request) carry the whole sync; ``server``, when given,
         // is that object (a test's).
         val report = SyncReport()
-        val server = AccountSync.loggedIn(account, server)
+        val server = AccountSync.loggedIn(account, server, registerAgain)
         try {
             val changes = AccountSync.reconcileVaults(account, server, keepGoing = true)
             report.vaultList = changes

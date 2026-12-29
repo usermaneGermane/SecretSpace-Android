@@ -119,11 +119,12 @@ class PqSign2Test {
 
         override fun members(vaultId: String): JsonObject = super.members(vaultId).let { members?.invoke(it) ?: it }
 
-        override fun request(method: String, path: String, body: JsonElement?, headers: Map<String, String>): JsonObject {
+        override fun request(method: String, path: String, body: JsonElement?, headers: Map<String, String>,
+                             signed: SignedBody?): JsonObject {
             val out = if (noRotatePq && path.endsWith("/rotate") && body is JsonObject) JsonObject(body - "key_sigs_pq")
             else body
             sent += Triple(method, path, out)
-            return super.request(method, path, out, headers)
+            return super.request(method, path, out, headers, signed)
         }
 
         /** Every call that carries or adds a post-quantum key signature. */

@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
+import secretspace.core.Disk.flag
 import secretspace.core.Disk.int
 import secretspace.core.Disk.obj
 import secretspace.core.Disk.text
@@ -13,7 +14,9 @@ import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.IDN
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URI
@@ -46,6 +49,21 @@ class ServerUnreachable(val url: String, val detail: String) : SyncError(
 class LoginFailed(message: String) : SyncError(message) {
     override val endsSync get() = true
 }
+/**
+ * The server says it has never seen this account's login signature, though
+ * this phone knows it has. It is not handed in again unasked: that is what a
+ * server would say to get back to the login of 5.x. The honest cause is a
+ * backup from before 6.0 that was put back; then the user says so
+ * (``registerAgain``).
+ */
+class LoginForgotten : SyncError(
+    "This server does not know this account's login any more, though it knew it before. Nothing was changed. Press " +
+        "Sync in the app: it says what that can mean and what you can do.",
+) {
+    override val endsSync get() = true
+}
+/** A signed request has to be made anew: its one-time number is too old or was used. */
+class SignAgain(message: String) : SyncError(message)
 class KeyNotTrusted(message: String) : SyncError(message)
 class KeyChanged(message: String) : SyncError(message)
 /**
@@ -57,6 +75,13 @@ class MembersNotConfirmed(val names: List<String>) : SyncError(
     "Check the members of this vault first. Not confirmed on this phone: ${names.joinToString(", ")}. Nothing was changed.",
 )
 class NeedsNewerApp(message: String) : SyncError(message)
+
+/**
+ * Makes a request's body from the certificate of the connection it goes over
+ * ([AccountServer.certificateOf]). Asked again for every connection, and its
+ * length must be the same whatever the certificate.
+ */
+internal typealias SignedBody = (certificate: String) -> JsonElement
 
 /**
  * The server's API v2 (the PC's account_sync.AccountServer on
@@ -96,11 +121,21 @@ open class AccountServer(url: String, private val caFile: String = "", private v
          * writes nothing else, so it needs that server ([MIN_SERVER]).
          */
         const val FEATURE_PQ_ONLY = "pq-only"
+        /**
+         * ... and of SecretSpace Server 6.0, where a login is signed for the server
+         * it is made to (DESIGN-SEC-6.0.md). This version logs in no other way.
+         */
+        const val FEATURE_LOGIN_SIG = "login-sig"
+        /** What this version needs of a server; one without is too old. */
+        private val NEEDED = listOf(FEATURE_FORMAT_2, FEATURE_PQ_ONLY, FEATURE_LOGIN_SIG)
         /** This version syncs with nothing older (the README's Compatibility table says the same; a test checks). */
-        const val MIN_SERVER = "5.0.0"
+        const val MIN_SERVER = "6.0.0"
         const val CLIENT_HEADER = "X-SecretSpace-Client"
         /** Calls that are not made with the session (or that end it): a 401 on them is an answer, not an expired login. */
-        val NO_RELOGIN = listOf("/v2/login", "/v2/logout", "/v2/prelogin/", "/v2/recovery")
+        val NO_RELOGIN = listOf("/v2/login", "/v2/logout", "/v2/prelogin/", "/v2/recovery", "/v2/challenge")
+
+        /** A one-time number as a server gives it out (base64). */
+        private val NONCE = Regex("[A-Za-z0-9+/]{16,200}={0,2}")
 
         /**
          * The most this app reads of one reply, so that no server can fill its
@@ -148,6 +183,42 @@ open class AccountServer(url: String, private val caFile: String = "", private v
                 else -> SyncError("Unexpected reply from the server: ${e.message}")
             }
         }
+
+        /**
+         * An address as a signature names it (6.0, the PC's origin_of):
+         * scheme://host:port, small letters, always with the port, IPv6 in [ ],
+         * a name with other letters in its xn-- form, and nothing after it. Read
+         * from the address the way the connection reads it ([exchange]).
+         */
+        fun originOf(url: String): String {
+            try {
+                val there = URI(url.trim()).toURL()
+                val scheme = there.protocol.lowercase()
+                var host = there.host.lowercase()
+                if (':' in host) host = "[" + host.removePrefix("[").removeSuffix("]") + "]"
+                else if (host.any { it.code > 127 }) host = IDN.toASCII(host).lowercase()
+                val port = if (there.port >= 0) there.port else there.defaultPort
+                if ((scheme == "https" || scheme == "http") && host.isNotEmpty() && port in 0..65535) {
+                    return "$scheme://$host:$port"
+                }
+            } catch (e: Exception) {
+                // not an address: said below
+            }
+            throw SyncError("The server's address is not valid. It looks like https://name:port or https://10.0.0.5:port.")
+        }
+
+        /**
+         * The SHA-256 (hex) of the certificate the other end of this very
+         * connection showed; "-" for one without TLS. Only once it is connected.
+         */
+        internal fun certificateOf(connection: HttpURLConnection): String {
+            if (connection !is HttpsURLConnection) return NO_CERTIFICATE
+            val shown = connection.serverCertificates?.firstOrNull()
+                ?: throw SyncError("The server showed no certificate. Nothing was sent.")
+            return ac.sha256(shown.encoded).toHex()
+        }
+
+        private const val NO_CERTIFICATE = "-"
 
         fun quote(name: String): String = URLEncoder.encode(name, "UTF-8").replace("+", "%20")
     }
@@ -211,10 +282,11 @@ open class AccountServer(url: String, private val caFile: String = "", private v
      * One call, with the session: what it changes drops what this session kept
      * about that vault, and a 401 on a session that ended half-way logs in
      * again once ([relogin]) and sends the call again. A second 401 is an
-     * answer. Open, so a test can see what is sent.
+     * answer. ``signed`` stands in for ``body`` where the body is signed for the
+     * connection it goes over. Open, so a test can see what is sent.
      */
     internal open fun request(method: String, path: String, body: JsonElement? = null,
-                         headers: Map<String, String> = emptyMap()): JsonObject {
+                         headers: Map<String, String> = emptyMap(), signed: SignedBody? = null): JsonObject {
         if (method != "GET" && path.startsWith("/v2/vaults/")) {
             val vaultId = path.split("/").getOrElse(3) { "" }
             // Whatever changes a vault's members or key makes a member list
@@ -225,7 +297,7 @@ open class AccountServer(url: String, private val caFile: String = "", private v
             listedKept.remove(vaultId)
         }
         try {
-            return exchange(method, path, body, headers)
+            return exchange(method, path, body, headers, signed)
         } catch (e: LoginFailed) {
             val again = relogin
             if (again == null || token.isEmpty() || NO_RELOGIN.any { path.startsWith(it) } ||
@@ -239,12 +311,12 @@ open class AccountServer(url: String, private val caFile: String = "", private v
                 relogin = again
             }
         }
-        return exchange(method, path, body, headers)
+        return exchange(method, path, body, headers, signed)
     }
 
     /** One HTTP exchange. Answers are JSON objects. */
     internal open fun exchange(method: String, path: String, body: JsonElement? = null,
-                               headers: Map<String, String> = emptyMap()): JsonObject {
+                               headers: Map<String, String> = emptyMap(), signed: SignedBody? = null): JsonObject {
         if (!mayContact) {
             beforeContact?.invoke(url)
             mayContact = true
@@ -264,13 +336,8 @@ open class AccountServer(url: String, private val caFile: String = "", private v
             connection.setRequestProperty("Authorization", "Bearer $token")
             connection.setRequestProperty(CLIENT_HEADER, "${AppVersion.PLATFORM}/${AppVersion.VERSION}")
             headers.forEach { (k, v) -> connection.setRequestProperty(k, v) }
-            if (body != null) {
-                val raw = body.toString().toByteArray(Charsets.UTF_8)
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json")
-                connection.setFixedLengthStreamingMode(raw.size)
-                connection.outputStream.use { it.write(raw) }
-            }
+            if (signed != null) sendSigned(connection, signed)
+            else if (body != null) bytesOf(body).let { raw -> openBody(connection, raw.size).use { it.write(raw) } }
             val status = connection.responseCode
             if (status in 300..399) throw SyncError(REDIRECTED)      // no SecretSpace server sends one
             val stream = if (status < 400) connection.inputStream else connection.errorStream
@@ -293,6 +360,39 @@ open class AccountServer(url: String, private val caFile: String = "", private v
         }
     }
 
+    private fun bytesOf(body: JsonElement) = body.toString().toByteArray(Charsets.UTF_8)
+
+    /**
+     * Connects, sends the head and gives the stream for a body of ``size``
+     * bytes. The fixed length matters: such a body is streamed, not kept, so
+     * HttpURLConnection cannot send it a second time by itself.
+     */
+    private fun openBody(connection: HttpURLConnection, size: Int): OutputStream {
+        connection.doOutput = true
+        connection.setRequestProperty("Content-Type", "application/json")
+        connection.setFixedLengthStreamingMode(size)
+        return connection.outputStream
+    }
+
+    /**
+     * A body that is signed for the connection it goes over. The order is what
+     * makes it safe: first the stream, because until the head is sent
+     * HttpURLConnection may still replace a kept connection that turns out to
+     * be broken; only then the certificate of the connection that stream
+     * belongs to, and the body for it. From there on it is this connection or
+     * none: a streamed body is never sent again ([openBody]), and what breaks
+     * off is an error here. (LoginConnectionTest shows both halves.)
+     */
+    private fun sendSigned(connection: HttpURLConnection, signed: SignedBody) {
+        val anyOne = if (connection is HttpsURLConnection) "0".repeat(64) else NO_CERTIFICATE
+        val size = bytesOf(signed(anyOne)).size
+        openBody(connection, size).use { stream ->
+            val raw = bytesOf(signed(certificateOf(connection)))
+            check(raw.size == size) { "a signed body changed its length" }
+            stream.write(raw)
+        }
+    }
+
     private fun httpError(status: Int, text: String): SyncError {
         val message = try {
             (Json.parseToJsonElement(text) as? JsonObject)?.text("error") ?: ""
@@ -301,6 +401,7 @@ open class AccountServer(url: String, private val caFile: String = "", private v
         }
         return when (status) {
             401 -> LoginFailed(message.ifEmpty { "The server did not accept the login." })
+            412 -> SignAgain(message.ifEmpty { "The login took too long. Try again." })
             409, 428 -> Conflict409(message.ifEmpty { "The vault changed on the server." })
             else -> SyncError(message.ifEmpty { "Server error $status." })
         }
@@ -320,7 +421,7 @@ open class AccountServer(url: String, private val caFile: String = "", private v
         )
         val apis = (health["api"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content?.toIntOrNull() }
             ?: listOf(1)
-        if (API_VERSION !in apis || FEATURE_FORMAT_2 !in features!! || FEATURE_PQ_ONLY !in features!!) throw SyncError(
+        if (API_VERSION !in apis || !features!!.containsAll(NEEDED)) throw SyncError(
             "This server is too old for this SecretSpace: it needs SecretSpace Server $MIN_SERVER or newer. " +
                 "Update the server, then sync again. Nothing was changed.",
         )
@@ -345,12 +446,65 @@ open class AccountServer(url: String, private val caFile: String = "", private v
 
     fun prelogin(username: String) = request("GET", "/v2/prelogin/" + quote(username))
 
-    fun login(username: String, loginKey: ByteArray) {
-        val reply = request("POST", "/v2/login", obj("username" to username, "login_key" to ac.b64(loginKey)))
+    // -- logging in (6.0) -------------------------------------------------------
+    /** A one-time number for one signature. */
+    open fun challenge(): String = request("GET", "/v2/challenge").text("nonce")?.takeIf { NONCE.matches(it) }
+        ?: throw SyncError("The server's answer to the login cannot be used. Nothing was changed.")
+
+    /**
+     * A request with a signature that is good once and for this server only:
+     * ``sign`` (message -> base64) signs [AccountCrypto.loginMessage]. The
+     * certificate in it is the one of the very connection the request goes
+     * over, as this phone sees it ([sendSigned]). A number that was refused is
+     * replaced once.
+     */
+    private fun signed(method: String, path: String, what: String, username: String, extra: String,
+                       body: Map<String, String>, sign: (ByteArray) -> String): JsonObject {
+        val origin = originOf(url)
+        fun once(): JsonObject {
+            val nonce = challenge()
+            return request(method, path) { certificate ->
+                JsonObject((body + mapOf("nonce" to nonce, "certificate" to certificate, "origin" to origin,
+                    "signature" to sign(ac.loginMessage(what, username, nonce, certificate, origin, extra))))
+                    .mapValues { JsonPrimitive(it.value) })
+            }
+        }
+        return try {
+            once()
+        } catch (e: SignAgain) {
+            once()
+        }
+    }
+
+    /**
+     * Open a session. True when the server says it does not have this login's
+     * public key ("enrol": an account from before 6.0): the session can then
+     * only hand it in ([putLoginKey]).
+     */
+    fun login(username: String, loginKey: ByteArray, loginSeed: ByteArray): Boolean {
+        val reply = signed("POST", "/v2/login", ac.LOGIN, username, "-",
+            mapOf("username" to username, "login_key" to ac.b64(loginKey))) { ac.signLogin(loginSeed, it) }
         token = reply.text("session") ?: throw SyncError("Unexpected reply from the server.")
         membersKept.clear()
         listedKept.clear()
+        return reply.flag("enrol")
     }
+
+    /** A request that says how the account logs in from now on, with its signing key (in ``keyset``) vouching for it. */
+    private fun putLogin(path: String, username: String, keyset: Map<String, String>, loginSeed: ByteArray,
+                         body: Map<String, String>) {
+        val public = ac.loginPublicOf(loginSeed)
+        signed("PUT", path, ac.LOGIN_KEY, username, public, body + ("login_public" to public)) { ac.sign(keyset, it) }
+    }
+
+    /**
+     * The login's public key, for an account that has none there. Set once
+     * (409 for another one). The account's signing key comes along: an account
+     * that never synced since 3.0 has none there either.
+     */
+    open fun putLoginKey(username: String, keyset: Map<String, String>, loginSeed: ByteArray) =
+        putLogin("/v2/me/login-key", username, keyset, loginSeed,
+            mapOf("signing_key" to ac.b64(ac.signingKeyOf(keyset))))
 
     fun logout() {
         membersKept.clear()
@@ -378,9 +532,11 @@ open class AccountServer(url: String, private val caFile: String = "", private v
     /** The vault as /v2/me listed it in this session, or null (not asked, or something about it was sent since). */
     open fun listed(vaultId: String): JsonObject? = listedKept[vaultId]
 
-    fun putKeyset(loginKey: ByteArray, sealedKeyset: String) {
-        request("PUT", "/v2/me/keyset", obj("login_key" to ac.b64(loginKey), "keyset" to sealedKeyset))
-    }
+    /** ``keyset`` is what ``sealedKeyset`` holds, open. */
+    fun putKeyset(username: String, keyset: Map<String, String>, loginKey: ByteArray, loginSeed: ByteArray,
+                  sealedKeyset: String) =
+        putLogin("/v2/me/keyset", username, keyset, loginSeed,
+            mapOf("login_key" to ac.b64(loginKey), "keyset" to sealedKeyset))
 
     fun putSigningKey(signingKey: String) {
         request("PUT", "/v2/me/signing-key", obj("signing_key" to signingKey))
@@ -402,8 +558,17 @@ open class AccountServer(url: String, private val caFile: String = "", private v
     /** The account's recovery copy: it opens only with the 12 words. */
     fun recoveryCopy(username: String) = request("GET", "/v2/recovery/" + quote(username))
 
-    /** The same keys under a new password and phrase, proven with the recovery proof. */
-    fun recover(body: JsonObject): JsonObject = request("POST", "/v2/recovery", body)
+    /**
+     * The same keys under a new password and phrase, proven with the recovery
+     * proof and a signature by the account's signing key. ``body`` holds the
+     * account under them; ``keyset`` is the open one.
+     */
+    fun recover(username: String, keyset: Map<String, String>, loginSeed: ByteArray, body: Map<String, String>): JsonObject {
+        val public = ac.loginPublicOf(loginSeed)
+        return signed("POST", "/v2/recovery", ac.RECOVER, username,
+            ac.recoverExtra(public, body.getValue("keyset"), body.getValue("recovery")),
+            body + mapOf("username" to username, "login_public" to public)) { ac.sign(keyset, it) }
+    }
 
     /** A new recovery copy with the account's signature on it (a server before 5.4 does not keep the signature). */
     fun putRecovery(sealedRecovery: String, signature: String) {

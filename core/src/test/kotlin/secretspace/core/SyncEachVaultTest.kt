@@ -46,10 +46,11 @@ class SyncEachVaultTest {
     /** The server, with every call noted; ``trouble`` may throw in place of one. */
     private inner class Spy(val trouble: (method: String, path: String) -> Unit = { _, _ -> }) : AccountServer(url, ca) {
         val sent = mutableListOf<Pair<String, String>>()
-        override fun request(method: String, path: String, body: JsonElement?, headers: Map<String, String>): JsonObject {
+        override fun request(method: String, path: String, body: JsonElement?, headers: Map<String, String>,
+                             signed: SignedBody?): JsonObject {
             sent += method to path
             trouble(method, path)
-            return super.request(method, path, body, headers)
+            return super.request(method, path, body, headers, signed)
         }
     }
 

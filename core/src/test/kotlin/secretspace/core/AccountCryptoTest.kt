@@ -58,6 +58,16 @@ class AccountCryptoTest {
         }
     }
 
+    /** 6.0: the seed that signs a login, the same whatever the account's format. */
+    @Test fun loginSeedsMatchInBothFormats() {
+        for (c in list("login_seeds")) {
+            val (_, _, seed) = ac.deriveAccountKeys(c.s("password"), c.b("secret_key"), c.s("username"),
+                c.b("salt"), c.i("passes"), c.i("memory_kib"), c.i("lanes"), ac.formatOf(c.i("format")))
+            assertContentEquals(c.b("login_seed"), seed)
+            assertEquals(c.s("login_public"), ac.loginPublicOf(seed))
+        }
+    }
+
     @Test fun aKeysetFromThePcOpens() {
         for (c in list("keysets")) {
             val opened = ac.unlockAccount(c.s("username"), c.s("password"), c.b("secret_key"), c.s("sealed"))
@@ -81,11 +91,12 @@ class AccountCryptoTest {
     @Test fun aKeysetSealedHereOpensWithTheSamePasswordAndIsTheCurrentFormat() {
         val c = list("keysets")[0]
         val keyset = c.map("keyset")
-        val (sealed, login) = ac.resealWithNewPassword("alex", keyset, "new-pass", c.b("secret_key"), 1, 64, 1)
+        val (sealed, login, seed) = ac.resealWithNewPassword("alex", keyset, "new-pass", c.b("secret_key"), 1, 64, 1)
         assertEquals(2, ac.keysetHeader(sealed).format)
         val opened = ac.unlockAccount("alex", "new-pass", c.b("secret_key"), sealed)
         assertEquals(keyset, opened.keyset)
         assertContentEquals(login, opened.loginKey)
+        assertContentEquals(seed, opened.loginSeed)
     }
 
     @Test fun anOldKeysetDerivesItsMissingSecretsAsThePcDoes() {
