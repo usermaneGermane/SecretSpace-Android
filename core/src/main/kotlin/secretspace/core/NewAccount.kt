@@ -24,6 +24,7 @@ class NewAccount private constructor(
     private val keyset: Map<String, String>,
     private val secret: ByteArray,
     private val loginKey: ByteArray,
+    private val loginSeed: ByteArray,
     private val sealedKeyset: String,
     private val sealedRecovery: String,
     val secretKeyText: String,
@@ -46,10 +47,10 @@ class NewAccount private constructor(
             if (store.accountExists(name)) throw IllegalStateException("There is already an account “$name”.")
             val secret = ac.newSecretKey()
             val salt = ac.randomBytes(16)
-            val (auk, login) = ac.deriveAccountKeys(password, secret, name, salt, passes, memoryKib, lanes)
+            val (auk, login, seed) = ac.deriveAccountKeys(password, secret, name, salt, passes, memoryKib, lanes)
             val keyset = ac.newKeyset()
             val phrase = ac.newRecoveryPhrase()
-            return NewAccount(name, password, keyset, secret, login,
+            return NewAccount(name, password, keyset, secret, login, seed,
                 ac.sealKeyset(auk, keyset, salt, ac.KDF_ARGON2ID, passes, memoryKib, lanes),
                 ac.sealRecovery(phrase, name, keyset), ac.formatSecretKey(secret), phrase)
         }
@@ -81,17 +82,22 @@ class NewAccount private constructor(
         server.checkApi()
         if (store.accountExists(username)) throw IllegalStateException("There is already an account “$username”.")
         try {
-            try {
-                server.login(username, loginKey)
+            val enrol = try {
+                server.login(username, loginKey, loginSeed)
             } catch (e: LoginFailed) {
                 if (signUpCode.isBlank()) throw LoginFailed("Enter the server's sign-up code to create the account there.")
                 signUp(server, signUpCode.trim())
-                server.login(username, loginKey)
+                server.login(username, loginKey, loginSeed)
             }
+            // The account was made there with its login signature, now or at the try before this one: no backup from
+            // before 6.0 can be the reason, so there is nothing to ask.
+            if (enrol) throw SyncError("The server says that it does not know the login of the account it has just made. " +
+                "This may not be the real server. Nothing was written on this phone.")
             AccountSync.checkPersonalVault(server, username, vaultId.toHex())
             val account = write(store, pw, JsonObject(mapOf(
                 "url" to JsonPrimitive(server.url), "ca_file" to JsonPrimitive(caFile))))
             password = null
+            account.noteLoginKnown(server.url)
             // Made with its post-quantum keys (5.0); an earlier try's account without them gets them now.
             try {
                 AccountSync.publishPqKeys(account, server)
@@ -107,6 +113,7 @@ class NewAccount private constructor(
     private fun signUp(server: AccountServer, code: String) = AccountSync.signUp(server, code, username, JsonObject(mapOf(
         "username" to JsonPrimitive(username),
         "login_key" to JsonPrimitive(ac.b64(loginKey)),
+        "login_public" to JsonPrimitive(ac.loginPublicOf(loginSeed)),
         "keyset" to JsonPrimitive(sealedKeyset),
         "recovery" to JsonPrimitive(sealedRecovery),
         "recovery_sig" to JsonPrimitive(ac.signRecovery(keyset, username, sealedRecovery)),
@@ -151,7 +158,7 @@ class NewAccount private constructor(
             ))
             Disk.writeText(File(folder, AccountStore.KEYSET_FILE), sealedKeyset)
             Disk.writeText(File(folder, AccountStore.RECOVERY_FILE), sealedRecovery)
-            val account = Account(store, username, info, keyset, secret, loginKey)
+            val account = Account(store, username, info, keyset, secret, loginKey, loginSeed)
             account.saveVault(Entries.emptyVault())
             store.writeInfo(username, info, SealedInfo.key(keyset))
             return account

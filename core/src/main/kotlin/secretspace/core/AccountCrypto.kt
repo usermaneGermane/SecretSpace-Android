@@ -224,16 +224,21 @@ object AccountCrypto {
         return raw
     }
 
-    // ---------------------------------------------------------------- AUK + Login Key
+    // ---------------------------------------------------------------- AUK + Login Key + login seed
     fun nfkc(text: String): ByteArray =
         Normalizer.normalize(text, Normalizer.Form.NFKC).toByteArray(Charsets.UTF_8)
 
-    /** (AUK, Login Key); both need the password AND the Secret Key. */
+    /**
+     * (AUK, Login Key, login seed); all need the password AND the Secret Key.
+     * The login seed (6.0) is the private half of the key pair that signs a
+     * login; it never leaves the phone. Its label is always the current
+     * format's: SecretSpace 3 had none.
+     */
     fun deriveAccountKeys(
         masterPassword: String, secretKey: ByteArray, username: String, salt: ByteArray,
         passes: Int = ARGON2_PASSES, memoryKib: Int = ARGON2_MEMORY_KIB,
         lanes: Int = ARGON2_LANES, fmt: Format = NOW,
-    ): Pair<ByteArray, ByteArray> {
+    ): Triple<ByteArray, ByteArray, ByteArray> {
         if (masterPassword.isEmpty()) throw CryptoError("Enter the master password.")
         require(secretKey.size == SECRET_KEY_LEN && salt.size == SALT_LEN) {
             "bad Secret Key or salt length"
@@ -241,11 +246,16 @@ object AccountCrypto {
         checkCost(passes, memoryKib, lanes)
         val stretched = argon2id(nfkc(masterPassword), salt, passes, memoryKib, lanes)
         val who = nfkc(username)
-        return Pair(
+        return Triple(
             hkdf(stretched, secretKey, fmt.label("account unlock key|") + who),
             hkdf(stretched, secretKey, fmt.label("login key|") + who),
+            loginSeed(stretched, secretKey, username),
         )
     }
+
+    /** The third of [deriveAccountKeys], from the password as Argon2id left it. */
+    internal fun loginSeed(stretched: ByteArray, secretKey: ByteArray, username: String): ByteArray =
+        hkdf(stretched, secretKey, NOW.label("login signature|") + nfkc(username))
 
     // ---------------------------------------------------------------- sealed keysets
     const val KDF_NONE = 0
@@ -728,17 +738,57 @@ object AccountCrypto {
     fun recoveryKey(phrase: String, username: String, fmt: Format = NOW): ByteArray =
         hkdf(phraseToEntropy(phrase), fmt.label("recovery"), fmt.label("recovery key|") + nfkc(username))
 
-    // ---------------------------------------------------------------- one account
-    class Unlocked(val keyset: Map<String, String>, val loginKey: ByteArray)
+    // ---------------------------------------------------------------- what a login signs (6.0, DESIGN-SEC-6.0.md)
+    /**
+     * What is signed for. LOGIN by the login seed's key; the other two, which
+     * change how the account logs in, by the account's signing key.
+     */
+    const val LOGIN = "login"
+    const val LOGIN_KEY = "login key"
+    const val RECOVER = "recover"
 
-    /** The keyset and the login key of its format. */
+    /**
+     * The bytes a server checks: they name the account, a one-time number and
+     * the server this phone is really connected to (the SHA-256 of the
+     * certificate it sees there, and its address), so that a signature given
+     * to one server is worth nothing at another. No field may hold a line
+     * end: it could pass for the next one.
+     */
+    fun loginMessage(what: String, username: String, nonce: String, certificate: String, origin: String,
+                     extra: String = "-"): ByteArray {
+        val fields = listOf("SecretSpace 6 $what", username, nonce, certificate, origin, extra)
+        if (fields.any { '\n' in it || '\r' in it }) {
+            throw CryptoError("The login cannot be signed: one of its details has a line end in it.")
+        }
+        return fields.joinToString("\n").toByteArray(Charsets.UTF_8)
+    }
+
+    /** The public half of the login's key pair, as a server gets it. */
+    fun loginPublicOf(loginSeed: ByteArray): String =
+        b64(Ed25519PrivateKeyParameters(loginSeed, 0).generatePublicKey().encoded)
+
+    fun signLogin(loginSeed: ByteArray, message: ByteArray): String = Ed25519Signer().run {
+        init(true, Ed25519PrivateKeyParameters(loginSeed, 0))
+        update(message, 0, message.size)
+        b64(generateSignature())
+    }
+
+    /** The last field of a recovery's message: all that it replaces. */
+    fun recoverExtra(loginPublic: String, sealedKeyset: String, sealedRecovery: String): String =
+        (listOf(loginPublic) + listOf(sealedKeyset, sealedRecovery).map { sha256(it.toByteArray(Charsets.UTF_8)).toHex() })
+            .joinToString(" ")
+
+    // ---------------------------------------------------------------- one account
+    class Unlocked(val keyset: Map<String, String>, val loginKey: ByteArray, val loginSeed: ByteArray)
+
+    /** The keyset, the login key of its format, and the login seed. */
     fun unlockAccount(username: String, masterPassword: String, secretKey: ByteArray,
                       sealedKeyset: String): Unlocked {
         val head = keysetHeader(sealedKeyset)
         if (head.kdf != KDF_ARGON2ID) throw CryptoError("That is a recovery copy, not the account file.")
-        val (auk, login) = deriveAccountKeys(masterPassword, secretKey, username, head.salt,
+        val (auk, login, seed) = deriveAccountKeys(masterPassword, secretKey, username, head.salt,
             head.passes, head.memoryKib, head.lanes, formatOf(head.format))
-        return Unlocked(openKeyset(auk, sealedKeyset), login)
+        return Unlocked(openKeyset(auk, sealedKeyset), login, seed)
     }
 
     fun sealRecovery(phrase: String, username: String, keyset: Map<String, String>): String =
@@ -792,13 +842,13 @@ object AccountCrypto {
         }
     }
 
-    /** The same keyset under a new password, with a fresh salt: (sealed, login key). */
+    /** The same keyset under a new password, with a fresh salt: (sealed, login key, login seed). */
     fun resealWithNewPassword(username: String, keyset: Map<String, String>, newPassword: String,
                               secretKey: ByteArray, passes: Int = ARGON2_PASSES,
                               memoryKib: Int = ARGON2_MEMORY_KIB,
-                              lanes: Int = ARGON2_LANES): Pair<String, ByteArray> {
+                              lanes: Int = ARGON2_LANES): Triple<String, ByteArray, ByteArray> {
         val salt = randomBytes(SALT_LEN)
-        val (auk, login) = deriveAccountKeys(newPassword, secretKey, username, salt, passes, memoryKib, lanes)
-        return Pair(sealKeyset(auk, keyset, salt, KDF_ARGON2ID, passes, memoryKib, lanes), login)
+        val (auk, login, seed) = deriveAccountKeys(newPassword, secretKey, username, salt, passes, memoryKib, lanes)
+        return Triple(sealKeyset(auk, keyset, salt, KDF_ARGON2ID, passes, memoryKib, lanes), login, seed)
     }
 }

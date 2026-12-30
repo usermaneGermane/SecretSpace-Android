@@ -27,6 +27,7 @@ import secretspace.core.OpenAccount
 import secretspace.core.CryptoError
 import secretspace.core.DeviceSecretStore
 import secretspace.core.Lockout
+import secretspace.core.LoginForgotten
 import secretspace.core.MasterProof
 import secretspace.core.Recovery
 import secretspace.core.SecretKeyNeeded
@@ -117,6 +118,10 @@ class AppState(private val context: Context) {
     /** The dialog after a sync that left a vault out because of an error. */
     var syncTrouble by mutableStateOf<SyncTrouble?>(null)
 
+    /** The server says it does not know the account's login any more: the question is up ([LoginQuestion]). */
+    var loginQuestion by mutableStateOf<LoginQuestion?>(null)
+        private set
+
     /** "Synced 14:05", "Offline · synced 14:05" or "On this phone only". */
     val whereText: String get() {
         version                                                // read: a sync that ended draws the line again
@@ -160,18 +165,24 @@ class AppState(private val context: Context) {
     /**
      * Run ``work`` off the main thread with a line saying what is happening; errors become the message.
      * One thing at a time: with the account open, what is asked for meanwhile is refused in words.
+     * ``again``: does the same once more, now registering the login again; asked first when the
+     * server has forgotten it ([LoginForgotten]). Without it that is a message like any other.
      */
-    fun run(what: String, work: suspend () -> Unit) {
+    fun run(what: String, again: (() -> Unit)? = null, work: suspend () -> Unit) {
         busy?.let {
             if (open != null) say(stillRunning(it))
             return
         }
         busy = what
+        val account = open
         scope.launch {
             try {
                 work()
             } catch (e: LocalNetworkRefused) {
                 if (!e.dropped) local.refused = true
+            } catch (e: LoginForgotten) {
+                if (again == null) message = e.message
+                else if (open === account) loginQuestion = LoginQuestion(again)      // not over the lock screen
             } catch (e: Exception) {
                 if (e is ServerUnreachable && open != null) offline = true
                 message = e.message ?: e.javaClass.simpleName
@@ -184,11 +195,13 @@ class AppState(private val context: Context) {
 
     // ------------------------------------------------------------------ getting in
     fun signIn(url: String, certificate: Uri?, username: String, password: String, kit: String,
-               onNeedsKit: () -> Unit) = run("Signing in…") {
+               registerAgain: Boolean = false, onNeedsKit: () -> Unit): Unit = run("Signing in…",
+        again = { signIn(url, certificate, username, password, kit, registerAgain = true, onNeedsKit) }) {
         val ca = withContext(Dispatchers.IO) { certificate?.let { keepCertificate(it, url) } ?: "" }
         try {
             val signed = withContext(Dispatchers.Default) {
-                AccountSync.signIn(store, url.trim(), ca, username.trim(), password, kit.ifBlank { null })
+                AccountSync.signIn(store, url.trim(), ca, username.trim(), password, kit.ifBlank { null },
+                    registerAgain)
             }
             val account = OpenAccount(signed.account)
             synced(account)                                    // signing in brought everything
@@ -561,6 +574,7 @@ class AppState(private val context: Context) {
         offline = false
         serverAway = null
         syncTrouble = null
+        loginQuestion = null
         val name = open?.account?.username
         open = null
         vaultId = null
@@ -593,13 +607,13 @@ class AppState(private val context: Context) {
         run(what) { withContext(Dispatchers.IO) { work(account) } }
     }
 
-    fun sync() {
+    fun sync(registerAgain: Boolean = false) {
         val account = open ?: return
         if (account.account.server == null) return say("This account is not on a server.")
         if (checking) return say("A sync is already running")
-        run("Syncing…") {
+        run("Syncing…", again = { sync(registerAgain = true) }) {
             try {
-                tell(account, syncNow(account))
+                tell(account, syncNow(account, registerAgain))
             } catch (e: ServerUnreachable) {
                 if (open === account) {
                     offline = true
@@ -610,9 +624,9 @@ class AppState(private val context: Context) {
     }
 
     /** One Sync of every vault; [tell] says what it did. Conflicts are asked in [question]. */
-    private suspend fun syncNow(account: OpenAccount): OpenAccount.SyncReport {
+    private suspend fun syncNow(account: OpenAccount, registerAgain: Boolean = false): OpenAccount.SyncReport {
         val report = withContext(Dispatchers.IO) {
-            account.sync { name, result ->
+            account.sync(registerAgain = registerAgain) { name, result ->
                 val asked = Question(name, result, CompletableDeferred())
                 runBlocking(Dispatchers.Main) {
                     // Locked while the sync ran: left for the next Sync, nothing is shown over the lock screen.
@@ -627,6 +641,14 @@ class AppState(private val context: Context) {
         }
         if (open === account) synced(account, report)
         return report
+    }
+
+    /** The answer to [loginQuestion]. A yes counts for one login; a no changes nothing. */
+    fun answerLogin(registerAgain: Boolean) {
+        val question = loginQuestion ?: return
+        loginQuestion = null
+        if (registerAgain) question.again()
+        else if (open != null) say(LoginQuestion.NOT_SYNCED)
     }
 
     /** Say what a sync did, after ``before``: a vault that failed in a dialog that stays, the rest in a message. */
@@ -650,15 +672,15 @@ class AppState(private val context: Context) {
      * there with the sign-up code, or joined if it is there already; then a
      * first Sync puts the vaults there.
      */
-    fun connect(url: String, certificate: Uri?, code: String) {
+    fun connect(url: String, certificate: Uri?, code: String, registerAgain: Boolean = false) {
         val account = open ?: return
-        run("Connecting to the server…") {
+        run("Connecting to the server…", again = { connect(url, certificate, code, registerAgain = true) }) {
             val address = url.trim()
             val kept = account.account.server?.text("ca_file") ?: ""
             val ca = withContext(Dispatchers.IO) { certificate?.let { keepCertificate(it, address) } ?: kept }
             val editing = account.account.server != null
             val outcome = withContext(Dispatchers.Default) {
-                AccountSync.connect(account.account, address, ca, code)
+                AccountSync.connect(account.account, address, ca, code, registerAgain)
             }
             screen = Screen.Vault
             busy = "Syncing…"

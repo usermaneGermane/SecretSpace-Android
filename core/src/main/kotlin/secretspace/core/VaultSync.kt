@@ -13,10 +13,16 @@ object Servers {
         val text = (url ?: "").trim()
         val uri = try { URI(text) } catch (e: Exception) { return Triple("", null, "") }
         val scheme = (uri.scheme ?: "").lowercase()
-        val host = (uri.host ?: "").lowercase().removePrefix("[").removeSuffix("]")
-        val port = if (uri.port in 0..65535) uri.port else mapOf("http" to 80, "https" to 443)[scheme]
+        // URI knows no host with "_" or other than plain letters in it, and then no port either; the connection does.
+        val there = if (uri.host == null) try { uri.toURL() } catch (e: Exception) { null } else null
+        val host = (uri.host ?: there?.host ?: "").lowercase().removePrefix("[").removeSuffix("]")
+        val given = there?.port ?: uri.port
+        val port = if (given in 0..65535) given else mapOf("http" to 80, "https" to 443)[scheme]
         return Triple(host, port, (uri.rawPath ?: "").trimEnd('/'))
     }
+
+    /** A server by [identity], as "logins_known" lists it: ``[host]:port/path`` (the PC's accounts._server_name). */
+    fun name(url: String): String = identity(url).let { (host, port, path) -> "[$host]:$port$path" }
 
     fun same(a: String?, b: String?): Boolean =
         !a.isNullOrEmpty() && !b.isNullOrEmpty() && identity(a) == identity(b)

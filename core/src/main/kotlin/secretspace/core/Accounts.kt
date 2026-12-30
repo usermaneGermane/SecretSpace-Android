@@ -141,15 +141,24 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
     /**
      * An open account's settings, written with the Secret Key record that is
      * on disk NOW: an account opened before that record was renewed must not
-     * put its old one back. Returns what was written.
+     * put its old one back. The same goes for the servers that know the login
+     * ([LoginsKnown]): none is ever forgotten. Returns what was written.
      */
     internal fun writeSettings(username: String, info: JsonObject, key: ByteArray): JsonObject = synchronized(infoLock) {
         val stored = try {
-            readAnyInfo(username)["secret_key"]
+            readAnyInfo(username)
         } catch (e: Exception) {
             null                                // not written yet, or unreadable: as the caller has it
         }
-        (if (stored == null) info else info.with("secret_key" to stored)).also { writeInfo(username, it, key) }
+        val known = LoginsKnown.of(info) + try {
+            stored?.let { LoginsKnown.of(SealedInfo.open(it, key, username)) }.orEmpty()
+        } catch (e: NamesDamaged) {
+            emptyList()
+        }
+        var fresh = if (known.isEmpty()) info else LoginsKnown.with(info, known)
+        stored?.get("secret_key")?.let { fresh = fresh.with("secret_key" to it) }
+        writeInfo(username, fresh, key)
+        fresh
     }
 
     /** Only the Secret Key record, in account.json as it is now (names sealed or not). Returns the whole file. */
@@ -177,10 +186,12 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
 
     /** An account whose keyset is open, with ``stored``'s names read; if they are damaged, it says so ([Account.namesDamaged]). */
     private fun opened(username: String, stored: JsonObject, keyset: Map<String, String>, secret: ByteArray,
-                       loginKey: ByteArray, upgraded: Boolean = false): Account = try {
-        Account(this, username, SealedInfo.open(stored, SealedInfo.key(keyset), username), keyset, secret, loginKey, upgraded)
+                       loginKey: ByteArray, loginSeed: ByteArray?, upgraded: Boolean = false): Account = try {
+        Account(this, username, SealedInfo.open(stored, SealedInfo.key(keyset), username), keyset, secret, loginKey, loginSeed,
+            upgraded)
     } catch (e: NamesDamaged) {
-        Account(this, username, SealedInfo.withoutSealed(stored), keyset, secret, loginKey, upgraded, namesDamaged = true)
+        Account(this, username, SealedInfo.withoutSealed(stored), keyset, secret, loginKey, loginSeed, upgraded,
+            namesDamaged = true)
     }
 
     /**
@@ -226,7 +237,7 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
             info = it
             upgraded = true
         }
-        val account = opened(username, info, opened.keyset, secret, opened.loginKey, upgraded)
+        val account = opened(username, info, opened.keyset, secret, opened.loginKey, opened.loginSeed, upgraded)
         if (!SealedInfo.isSealed(info)) sealOldInfo(username, SealedInfo.key(opened.keyset))
         return account
     }
@@ -255,7 +266,7 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
      * again is not how the known contacts are forgotten.
      */
     fun adoptFromServer(username: String, me: JsonObject, keyset: Map<String, String>, secret: ByteArray,
-                        loginKey: ByteArray, password: String, server: JsonObject): Account {
+                        loginKey: ByteArray, password: String, server: JsonObject, loginSeed: ByteArray? = null): Account {
         val vaultId = me.text("personal_vault")?.takeIf { validVaultId(it) }
             ?: throw IllegalStateException("The server's answer about this account cannot be used. Nothing was changed.")
         val folder = accountDir(username)
@@ -275,7 +286,7 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
                 receiveRecovery(username, keyset, JsonObject(emptyMap()), me.text("recovery"), me.text("recovery_sig"))
                 val stored = info.with("server" to server, "secret_key" to record)
                 writeStored(username, stored)
-                return opened(username, stored, keyset, secret, loginKey)
+                return opened(username, stored, keyset, secret, loginKey, loginSeed)
             }
         } else if (folder.exists()) {
             throw IllegalStateException(
@@ -297,7 +308,21 @@ class AccountStore(val home: File, val secrets: SecretStore = PasswordSecretStor
         Disk.writeText(File(folder, KEYSET_FILE), me.text("keyset") ?: "")
         info = receiveRecovery(username, keyset, info, me.text("recovery"), me.text("recovery_sig"))
         writeInfo(username, info, key)                  // last: it makes it an account
-        return Account(this, username, info, keyset, secret, loginKey)
+        return Account(this, username, info, keyset, secret, loginKey, loginSeed)
+    }
+
+    /**
+     * [Account.loginKnown] for a sign-in: the account may be on this phone
+     * already, and is not open yet. ``keyset`` is its open one. When what the
+     * phone kept is damaged nobody can tell, so the user is asked.
+     */
+    internal fun loginKnownHere(username: String, keyset: Map<String, String>, url: String): Boolean {
+        if (!accountExists(username)) return false
+        return try {
+            Servers.name(url) in LoginsKnown.of(SealedInfo.open(readAnyInfo(username), SealedInfo.key(keyset), username))
+        } catch (e: NamesDamaged) {
+            true
+        }
     }
 
     /** The recovery copy on this phone (an account in the format of SecretSpace 3 is not opened here). */
@@ -492,6 +517,22 @@ fun String.fromHex(): ByteArray {
     return chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 }
 
+/**
+ * account.json's "logins_known": the servers this account has logged in to
+ * with a signature from this phone (6.0), as [Servers.name] writes them. Such
+ * a server has the login's public key, and one that asks for it again is not
+ * believed ([LoginForgotten]). Sealed like the other names, never cleared.
+ */
+internal object LoginsKnown {
+    private const val FIELD = "logins_known"
+
+    fun of(info: JsonObject): List<String> =
+        (info[FIELD] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+
+    fun with(info: JsonObject, known: List<String>): JsonObject =
+        info.with(FIELD to JsonArray(known.distinct().map { JsonPrimitive(it) }))
+}
+
 /** The master password of ``account`` was typed and was right: only [Account.prove] makes one. */
 class MasterProof internal constructor(val account: Account)
 
@@ -504,6 +545,8 @@ class Account internal constructor(
     private val secret: ByteArray,
     /** What logs this account in to its server; only ever in memory. */
     var loginKey: ByteArray?,
+    /** ... and what signs that login (6.0): kept exactly like it. */
+    var loginSeed: ByteArray?,
     /** This unlock renewed how the Secret Key is kept: it is now locked to this device too. */
     val secretKeyUpgraded: Boolean = false,
     namesDamaged: Boolean = false,
@@ -553,7 +596,10 @@ class Account internal constructor(
      */
     fun forgetNames() {
         if (!namesDamaged) return
-        info = store.writeSettings(username, info.with(
+        // Which servers know its login was in there too: the one it is on is taken for known, so that a server which
+        // asks for the login again is put to the user.
+        val known = LoginsKnown.of(info) + listOfNotNull(server?.text("url")).map { Servers.name(it) }
+        info = store.writeSettings(username, LoginsKnown.with(info, known).with(
             "fingerprints_seen" to JsonObject(emptyMap()), "vaults" to JsonObject(emptyMap())), namesKey)
         namesDamaged = false
     }
@@ -954,6 +1000,18 @@ class Account internal constructor(
     /** {"url", "ca_file"} of the server this account syncs with, or null. */
     val server: JsonObject? get() = info.obj("server")?.takeIf { !it.text("url").isNullOrEmpty() }
 
+    /** Has this account logged in with a signature to the server at ``url`` from this phone ([LoginsKnown])? */
+    fun loginKnown(url: String): Boolean = Servers.name(url) in LoginsKnown.of(info)
+
+    /**
+     * This server has the login's public key. Never forgotten, also when the
+     * account leaves the server and comes back. (While the names are damaged
+     * nothing is written; [forgetNames] sees to it.)
+     */
+    internal fun noteLoginKnown(url: String) {
+        if (!namesDamaged && !loginKnown(url)) writeInfo(LoginsKnown.with(info, LoginsKnown.of(info) + Servers.name(url)))
+    }
+
     /**
      * Remember the server (null forgets it); account.json only (the PC's
      * Account.set_server). The same server at a changed address keeps what
@@ -981,17 +1039,18 @@ class Account internal constructor(
 
     /**
      * The same keyset under a new password; the vault files are not touched.
-     * ``beforeWrite(sealedKeyset, loginKey)`` runs first (AccountSync tells
+     * ``beforeWrite(sealedKeyset, loginKey, loginSeed)`` runs first (AccountSync tells
      * the server there): if it throws, nothing changes here either.
      */
-    fun changePassword(newPassword: String, beforeWrite: ((String, ByteArray) -> Unit)? = null) {
-        val (sealed, login) = ac.resealWithNewPassword(username, keyset, newPassword, secret)
-        beforeWrite?.invoke(sealed, login)
+    fun changePassword(newPassword: String, beforeWrite: ((String, ByteArray, ByteArray) -> Unit)? = null) {
+        val (sealed, login, seed) = ac.resealWithNewPassword(username, keyset, newPassword, secret)
+        beforeWrite?.invoke(sealed, login, seed)
         val record = store.secrets.protect(secret, username, newPassword)
         Disk.writeText(store.path(username, AccountStore.KEYSET_FILE), sealed)
         store.writeSecretRecord(username, record)       // only the record: the names stay as they are, damaged ones too
         info = info.with("secret_key" to record)
         loginKey = login
+        loginSeed = seed
     }
 
     /**

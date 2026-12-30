@@ -44,10 +44,11 @@ change, so check each project's own website before you choose.
 ## In more detail
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 5.4.0: everything the PC app
+a password manager with its own sync server. **Version 6.0.0: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 5.4.0: [security fixes](#new-in-540-security-fixes);
+apps. New in 6.0.0: [a login for one server only](#new-in-600-a-login-for-one-server-only);
+in 5.4.0: [security fixes](#new-in-540-security-fixes);
 in 5.1.12: [one vault no longer stops the sync of the others](#new-in-5112-one-vault-no-longer-stops-the-others);
 in 5.1.11: [the top buttons stay free during a sync](#new-in-5111-the-top-buttons-stay-free-during-a-sync);
 in 5.1.10: [servers on your own network, on Android 17](#new-in-5110-servers-on-your-own-network-on-android-17);
@@ -111,6 +112,31 @@ on your own network. The iPhone app is a separate project.
 | 30. Autofill on an `http://` page offers only entries saved for `http://`, as on the PC | done (5.1.9) |
 | 31. Android 17: the permission to reach a server on the local network, asked for when it is needed | done (5.1.10) |
 | 32. The fixes of the security review: a server cannot add members, delete your vaults or bring old keys back; autofill believes only checked browsers | done (5.4.0) |
+| 33. A login is signed for the server it is made to, and is worth nothing at another; accounts of 5.x move by themselves | done (6.0.0) |
+
+## New in 6.0.0: a login for one server only
+
+**Update the server and every device.** SecretSpace 6.0 syncs only with
+SecretSpace Server 6.0 or newer, and that server takes only apps from 6.0 on.
+Until both are updated a sync says so and changes nothing. Your vaults open as
+always.
+
+- **A login is now good for one server only.** The app signs which server it
+  is really connected to, and the server checks that. What this app sends to
+  one server is of no use at another.
+- **A new master password and a recovery are signed too**, by your account's
+  own key, which only your devices have.
+- **Your account moves by itself** at the first sync with 6.0. There is
+  nothing to type and nothing to choose. The other devices need no new
+  sign-in.
+- **SecretSpace does not go back to the old login.** If a server says that it
+  does not know your login any more, the app stops and asks you. That is right
+  only when the server's admin put back a backup from before 6.0; then choose
+  **Register again**. If nobody did, choose **Cancel**.
+- **Behind a reverse proxy** the server's admin enters the address you use,
+  once. Until then the app shows what the server says about it.
+
+How it works is under [Logging in to the server](#logging-in-to-the-server-600).
 
 ## New in 5.4.0: security fixes
 
@@ -815,6 +841,12 @@ cryptography, sync), tested on a PC without a phone.
 - `HostileServerTest` plays a dishonest server, made up in memory: invented
   members, answers about somebody else, old keys, vaults that vanish, junk
   instead of a recovery copy, redirects and endless replies *(5.4.0)*.
+- **The login of 6.0**: what is signed is checked against
+  `login-vectors.json`, which every app and the server share.
+  `LoginServerTest` moves accounts from a real 5.4 server to 6.0 and tries
+  the login against a dishonest server with an HTTPS certificate of its own.
+  `LoginConnectionTest` breaks the connection at every point of a request:
+  what was signed for one connection must never arrive over another.
 - `tools/check_on_pc.py` goes the other way: the PC's code opens what the
   Kotlin code made.
 - **Post-quantum** (1.1): `make_vectors.py` also takes the PC's own
@@ -850,7 +882,7 @@ cryptography, sync), tested on a PC without a phone.
   upgrade, sharing refused without post-quantum keys, and a direct jump from
   data as 4.14 / 1.x left it (the lab takes the server, the PCs and the
   phone back to that).
-- `tools/lab_server.py` starts a real SecretSpace Server over HTTPS and fills
+- `tools/lab_server.py` starts a real SecretSpace Server 6.0 over HTTPS and fills
   it **with the PC app's own code**: an account with a personal vault, a
   second vault, and a vault another account shares with it. The Kotlin
   sign-in tests run against it, and afterwards the PC's code opens the account
@@ -871,6 +903,33 @@ server: changes, a conflict settled each way, an edit made while the
 question was open (refused, nothing lost), an entry added to a vault
 another account shares, and at the end the PC finds nothing left to merge.
 
+### Logging in to the server (6.0.0)
+
+A login needs two things, and both come from your master password and your
+Secret Key: the **Login Key**, and a **signature** that names the server. For
+the signature the app takes a one-time number from the server, looks at the
+certificate it sees on that very connection and at the address you entered,
+and signs all of it. The server lets the login in only if the certificate is
+its own (behind a reverse proxy: if its admin entered that address). The
+signing key never leaves the phone; the server has only its public half. The
+phone does not store it: it is made anew at every unlock, with the
+fingerprint too.
+
+- **An account from 5.x** has no public half on the server yet. The first
+  login of a 6.0 app sends it, signed with the account's own signing key.
+- **It is sent once.** This phone remembers, sealed in the account's file,
+  which servers have it. Should one of them say later that it has none,
+  SecretSpace does not send it again and asks you. The honest cause is a
+  backup from before 6.0 that the admin put back. **Register again** then
+  sends it once more. A sync that runs by itself, such as the one at unlock,
+  only says so; press Sync to get the question.
+- **“This server does not know the address you use”** is the server's own
+  message: it is behind a reverse proxy whose address its admin has not
+  entered. It says what to do. If there should be no proxy, do not use that
+  connection.
+- **Over plain `http://`** there is no certificate, so only the address is
+  signed. That does not stop someone on the network in between.
+
 ### Signing in (stage 2)
 
 A phone signs in to an account that already exists on a server, with the
@@ -887,14 +946,15 @@ open it once on a PC first.
 ## Compatibility
 
 **From 5.0 every SecretSpace app and server has the same version number:**
-the same 5.x works together. Before 5.0 the apps and the servers each had
+6.x works with 6.x, and 5.x with 5.x. Before 5.0 the apps and the servers each had
 their own numbers, and they did not line up: Windows 4.5 and Linux 2.4 are
 the same app. Versions in one row belong together, and each needs a server
 of the version shown **or newer**, for Windows or Linux alike.
 
 | Windows app | Linux app | Server | Worth knowing |
 |---|---|---|---|
-| 5.0 and newer | 5.0 and newer | 5.0.0 | **post-quantum only**: every device and the server on 5.0 |
+| 6.0 and newer | 6.0 and newer | 6.0.0 | **a login is good for one server only**: every device and the server on 6.0 |
+| 5.0 – 5.4 | 5.0 – 5.4 | up to 5.4.0 | post-quantum only; needs a 5.x server. Server 6.0 no longer serves it |
 | 4.6 – 4.17 | 2.5 – 2.15 | 2.1.0 | keeps what a newer version added to your vaults, even if it does not know it |
 | 4.5 | 2.4 | 2.1.0 | the web address: update every device before you use it |
 | 4.4 | 2.3 | 2.1.0 | |
@@ -908,11 +968,19 @@ accounts as the Windows and Linux apps, side by side with them:
 
 | Android app | Server | Worth knowing |
 |---|---|---|
-| 5.0 and newer | 5.0.0 | post-quantum only, like every 5.0 app |
+| 6.0 and newer | 6.0.0 | a login is good for one server only, like every 6.0 app |
+| 5.0 – 5.4 | 5.0.0 up to 5.4.0 | post-quantum only, like every 5.x app |
 | 0.13 – 1.3 | 2.1.0 | a removed member's copy is deleted right after unlock (from 0.13.3; before, at the next Sync) |
 | 0.1 – 0.12 | 2.1.0 | a removed member's copy stays, marked; from 0.3 an account can also live on the phone only |
 
 - **Update the server first**, then the apps.
+- **SecretSpace 6.0 needs 6.0 everywhere.** Server 6.0.0 refuses apps older
+  than 6.0, and 6.0 apps need server 6.0.0. An app that is not updated yet
+  says so and does not sync; its vaults open as always and nothing is lost.
+  Accounts move to the new login by themselves at the first sync. Make a
+  backup of the server before the update: a 5.x server must not run on a store
+  that 6.0 has used. Behind a reverse proxy the server's admin enters the
+  address the apps use, once.
 - **Android opens accounts in the current format only** (Windows 4.x /
   Linux 2.x). An account still from 3.x / 1.x is refused until a PC
   converts it. Like 4.7 / 2.6, it tells the server what it is, and it opens

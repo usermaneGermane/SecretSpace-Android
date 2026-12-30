@@ -543,29 +543,70 @@ object AccountSync {
         return AccountServer(found.text("url")!!, found.text("ca_file") ?: "")
     }
 
-    /** A server session for an open account. */
-    fun loggedIn(account: Account, server: AccountServer? = null): AccountServer {
+    /**
+     * An account from before 6.0, just logged in: hand in the public key of its
+     * login, after which the session is a full one.
+     */
+    private fun enrol(server: AccountServer, username: String, keyset: Map<String, String>, loginKey: ByteArray,
+                      loginSeed: ByteArray) {
+        try {
+            server.putLoginKey(username, keyset, loginSeed)
+        } catch (e: Conflict409) {
+            // Another device was quicker, with the login of another password: then
+            // this one fails now, as it should. Else the server is in step.
+            server.logout()
+            if (server.login(username, loginKey, loginSeed)) throw e
+        }
+    }
+
+    /**
+     * Log in, and hand in the login's public key where the server has none: an
+     * account from before 6.0, at the first login of its first device. A server
+     * that had it before is refused ([LoginForgotten]) unless the user said to
+     * ``registerAgain``.
+     */
+    private fun logIn(server: AccountServer, account: Account, registerAgain: Boolean) {
+        val login = account.loginKey
+        val seed = account.loginSeed
+        if (login == null || seed == null) throw SyncError("Lock and unlock the account once, then sync.")
+        if (!server.login(account.username, login, seed)) return
+        if (account.loginKnown(server.url) && !registerAgain) {
+            server.logout()
+            throw LoginForgotten()
+        }
+        try {
+            enrol(server, account.username, account.keyset, login, seed)
+        } catch (e: SyncError) {
+            server.logout()                             // a session that can do next to nothing is not left behind
+            throw e
+        }
+    }
+
+    /** A server session for an open account. ``registerAgain``: the user confirmed what [LoginForgotten] asks about. */
+    fun loggedIn(account: Account, server: AccountServer? = null, registerAgain: Boolean = false): AccountServer {
         account.requireNames()                         // no known contacts to check anyone's keys against
         val session = server ?: serverFor(account)
-        if (account.loginKey == null) throw SyncError("Lock and unlock the account once, then sync.")
+        if (account.loginKey == null || account.loginSeed == null) {
+            throw SyncError("Lock and unlock the account once, then sync.")
+        }
         session.checkApi()
         account.serverVersion = session.version
         // It logs itself in again, once, when the session ends half-way
         // (AccountServer.relogin), so one sync is one login however many
-        // vaults it covers.
-        val logIn = {
-            val login = account.loginKey ?: throw SyncError("Lock and unlock the account once, then sync.")
+        // vaults it covers. A yes to registerAgain counts for the first one only.
+        fun again(registerAgain: Boolean) {
             try {
-                session.login(account.username, login)
+                logIn(session, account, registerAgain)
             } catch (e: LoginFailed) {
                 throw LoginFailed(
                     "The server did not accept this account's login. If the master password was changed on " +
                         "another device, sign in from the server again with the new password.",
                 )
             }
+            account.noteLoginKnown(session.url)
         }
-        logIn()
-        session.relogin = logIn
+        again(registerAgain)
+        session.relogin = { again(false) }
         return session
     }
 
@@ -600,17 +641,20 @@ object AccountSync {
      * works; otherwise it is made there with the server's token as the
      * sign-up code. Returns "created" or "joined". Nothing is remembered
      * unless it worked; the next Sync puts the vaults there.
+     * ``registerAgain``: as for [loggedIn].
      */
-    fun connect(account: Account, url: String, caFile: String, signUpCode: String): String {
+    fun connect(account: Account, url: String, caFile: String, signUpCode: String, registerAgain: Boolean = false): String {
         account.requireNames()
-        val login = account.loginKey ?: throw SyncError("Lock and unlock the account once, then connect.")
+        val login = account.loginKey
+        val seed = account.loginSeed
+        if (login == null || seed == null) throw SyncError("Lock and unlock the account once, then connect.")
         val server = AccountServer(url.trim(), caFile)
         server.checkApi()
         var outcome = "joined"
         var published: Boolean
         try {
             try {
-                server.login(account.username, login)
+                logIn(server, account, registerAgain)
             } catch (e: LoginFailed) {
                 if (signUpCode.isBlank()) throw LoginFailed(
                     "The server has no such account yet. Enter the server's sign-up code to create it there.")
@@ -618,6 +662,7 @@ object AccountSync {
                 signUp(server, signUpCode.trim(), account.username, JsonObject(mapOf(
                     "username" to JsonPrimitive(account.username),
                     "login_key" to JsonPrimitive(ac.b64(login)),
+                    "login_public" to JsonPrimitive(ac.loginPublicOf(seed)),
                     "keyset" to JsonPrimitive(files.getValue("keyset")),
                     "recovery" to JsonPrimitive(files.getValue("recovery")),
                     "recovery_sig" to JsonPrimitive(files.getValue("recovery_sig")),
@@ -628,7 +673,7 @@ object AccountSync {
                     // The four post-quantum fields: a 5.0 server requires them.
                 ).filterNot { (k, v) -> k == "recovery_sig" && v.content.isEmpty() } +
                     ac.signPqKeys(account.keyset, account.username).mapValues { JsonPrimitive(it.value) }))
-                server.login(account.username, login)
+                if (server.login(account.username, login, seed)) throw LoginForgotten()      // it got it a moment ago
                 outcome = "created"
             }
             checkPersonalVault(server, account.username, account.personalId)
@@ -639,6 +684,7 @@ object AccountSync {
         }
         account.setServer(server.url, caFile)
         account.setPqPublished(published)              // (after: a new server forgets it)
+        account.noteLoginKnown(server.url)
         return outcome
     }
 
@@ -957,7 +1003,9 @@ object AccountSync {
         if (account.server == null) return account.changePassword(newPassword)
         val server = loggedIn(account)
         try {
-            account.changePassword(newPassword) { sealed, login -> server.putKeyset(login, sealed) }
+            account.changePassword(newPassword) { sealed, login, seed ->
+                server.putKeyset(account.username, account.keyset, login, seed, sealed)
+            }
         } finally {
             server.logout()
         }
@@ -1180,9 +1228,13 @@ object AccountSync {
      * this device already keeps the account's Secret Key. An account no
      * device has converted from SecretSpace 3 yet is refused
      * ([NeedsConversion]): the phone leaves that to a PC.
+     *
+     * An account from before 6.0 hands in its login's public key here, unless
+     * this phone (or the caller: ``loginKnown``) knows that the server has it:
+     * [LoginForgotten], until the user says ``registerAgain``.
      */
     fun signIn(store: AccountStore, url: String, caFile: String, username: String, password: String,
-               secretKeyText: String? = null): SignedIn {
+               secretKeyText: String? = null, registerAgain: Boolean = false, loginKnown: Boolean = false): SignedIn {
         val server = AccountServer(url, caFile)
         server.checkApi()
         val pre = server.prelogin(username)
@@ -1202,13 +1254,13 @@ object AccountSync {
         } catch (e: Exception) {
             throw SyncError("The server sent sign-in details this version cannot use.")
         }
-        val (auk, login) = ac.deriveAccountKeys(password, secret, name, salt, cost[0], cost[1], cost[2])
-        try {
-            server.login(name, login)
+        val (auk, login, seed) = ac.deriveAccountKeys(password, secret, name, salt, cost[0], cost[1], cost[2])
+        val enrol = try {
+            server.login(name, login, seed)
         } catch (e: LoginFailed) {
             val (_, oldLogin) = ac.deriveAccountKeys(password, secret, name, salt, cost[0], cost[1], cost[2], ac.OLD)
             try {
-                server.login(name, oldLogin)
+                server.login(name, oldLogin, seed)
             } catch (e2: LoginFailed) {
                 throw LoginFailed("Wrong username, master password or Secret Key.")
             }
@@ -1216,16 +1268,23 @@ object AccountSync {
             throw NeedsConversion(name)
         }
         try {
-            val me = server.me()
+            var me = server.me()
             val keyset = try {
                 ac.openKeyset(auk, me.text("keyset") ?: "")
             } catch (e: CryptoError) {
                 throw SyncError("The server's copy of the account does not open with these details. Nothing was changed.")
             }
+            if (enrol) {
+                if (!registerAgain && (loginKnown || store.loginKnownHere(name, keyset, server.url))) throw LoginForgotten()
+                enrol(server, name, keyset, login, seed)
+                // The whole of it: it was cut until now. The keyset stays the one that opened, never one unseen.
+                me = JsonObject(server.me() + ("keyset" to me.getValue("keyset")))
+            }
             val hadIt = store.accountExists(name)
             val account = store.adoptFromServer(name, me, keyset, secret, login, password, JsonObject(mapOf(
                 "url" to JsonPrimitive(url.trimEnd('/')), "ca_file" to JsonPrimitive(caFile),
-            )))
+            )), seed)
+            account.noteLoginKnown(server.url)
             var data: Obj? = null
             if (!hadIt || !account.hasVaultFile) {
                 val stored = server.getVault(me.text("personal_vault")!!)

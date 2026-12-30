@@ -27,7 +27,7 @@ object Recovery {
     class Pending internal constructor(
         val opened: Opened, val password: String, private val secret: ByteArray,
         val recoveryPhrase: String, private val sealedKeyset: String, private val loginKey: ByteArray,
-        private val sealedRecovery: String,
+        private val loginSeed: ByteArray, private val sealedRecovery: String,
     ) {
         val username get() = opened.username
         val secretKeyText: String = ac.formatSecretKey(secret)
@@ -44,17 +44,16 @@ object Recovery {
                     "This server cannot recover accounts yet: it needs SecretSpace Server 2.0.0 or newer. " +
                         "Nothing was changed.",
                 )
-                remote.recover(JsonObject(mapOf(
-                    "username" to JsonPrimitive(username),
-                    "recovery_proof" to JsonPrimitive(ac.b64(ac.recoveryProof(opened.keyset))),
-                    "login_key" to JsonPrimitive(ac.b64(loginKey)),
-                    "keyset" to JsonPrimitive(sealedKeyset),
-                    "recovery" to JsonPrimitive(sealedRecovery),
-                    "recovery_sig" to JsonPrimitive(ac.signRecovery(opened.keyset, username, sealedRecovery)),
-                )))
+                remote.recover(username, opened.keyset, loginSeed, mapOf(
+                    "recovery_proof" to ac.b64(ac.recoveryProof(opened.keyset)),
+                    "login_key" to ac.b64(loginKey),
+                    "keyset" to sealedKeyset,
+                    "recovery" to sealedRecovery,
+                    "recovery_sig" to ac.signRecovery(opened.keyset, username, sealedRecovery),
+                ))
                 // The server holds the new keys; this phone takes them from there as a sign-in does.
                 val account = try {
-                    AccountSync.signIn(store, url, ca, username, password, secretKeyText).account
+                    AccountSync.signIn(store, url, ca, username, password, secretKeyText, loginKnown = true).account
                 } catch (e: Exception) {
                     throw SyncError("The account was recovered on the server, but this phone could not sign in " +
                         "afterwards (${e.message}). Use “Sign in from a server” with the new master password " +
@@ -121,10 +120,10 @@ object Recovery {
                 memoryKib: Int = ac.ARGON2_MEMORY_KIB, lanes: Int = ac.ARGON2_LANES): Pending {
         require(newPassword.isNotEmpty()) { "Enter a new master password." }
         val secret = ac.newSecretKey()
-        val (sealed, login) = ac.resealWithNewPassword(opened.username, opened.keyset, newPassword, secret,
+        val (sealed, login, seed) = ac.resealWithNewPassword(opened.username, opened.keyset, newPassword, secret,
             passes, memoryKib, lanes)
         val phrase = ac.newRecoveryPhrase()
-        return Pending(opened, newPassword, secret, phrase, sealed, login,
+        return Pending(opened, newPassword, secret, phrase, sealed, login, seed,
             ac.sealRecovery(phrase, opened.username, opened.keyset))
     }
 

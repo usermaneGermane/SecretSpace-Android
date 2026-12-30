@@ -121,9 +121,10 @@ class V5Test {
                 .filter { it.jsonPrimitive.content != FEATURE_PQ_ONLY })))
         }
 
-        override fun request(method: String, path: String, body: JsonElement?, headers: Map<String, String>): JsonObject {
+        override fun request(method: String, path: String, body: JsonElement?, headers: Map<String, String>,
+                             signed: SignedBody?): JsonObject {
             sent += Triple(method, path, body)
-            return super.request(method, path, body, headers)
+            return super.request(method, path, body, headers, signed)
         }
 
         /** Every wrapped key sent, from any request. */
@@ -276,6 +277,7 @@ class V5Test {
         val files = bare.sealedFiles()
         val body = JsonObject(mapOf(
             "username" to JsonPrimitive("v5b3"), "login_key" to JsonPrimitive(ac.b64(bare.loginKey!!)),
+            "login_public" to JsonPrimitive(ac.loginPublicOf(bare.loginSeed!!)),
             "keyset" to JsonPrimitive(files.getValue("keyset")), "recovery" to JsonPrimitive(files.getValue("recovery")),
             "public_key" to JsonPrimitive(ac.b64(ac.publicKeyOf(bare.keyset))),
             "signing_key" to JsonPrimitive(bare.signingKey),
@@ -284,7 +286,7 @@ class V5Test {
         ))
         val server = AccountServer(url, ca).also { it.checkApi() }
         assertFailsWith<SyncError> { AccountSync.signUp(server, code, "v5b3", body) }
-        assertFailsWith<LoginFailed> { server.login("v5b3", bare.loginKey!!) }      // nothing was made
+        assertFailsWith<LoginFailed> { server.login("v5b3", bare.loginKey!!, bare.loginSeed!!) }      // nothing was made
     }
 
     @Test fun keysMissingOnTheServerArePublishedAtTheNextSync() {
@@ -312,23 +314,24 @@ class V5Test {
         needLab()
         val a = phone("v5a6").open
         val e = assertFailsWith<SyncError> { session(a, Spy(hidePqOnly = true)) { } }
-        assertContains(e.message!!, "5.0.0 or newer")
-        assertEquals("5.0.0", AccountServer.MIN_SERVER)
+        assertContains(e.message!!, "6.0.0 or newer")
+        assertEquals("6.0.0", AccountServer.MIN_SERVER)
     }
 
-    @Test fun theServerSaysPqOnlyAnd50AndRefusesAnOlderAndroidApp() {
+    @Test fun theServerSaysPqOnlyAnd60AndRefusesAnOlderAndroidApp() {
         needLab()
         val server = AccountServer(url, ca)
         val health = server.health()
         assertTrue("pq-only" in (health["features"] as JsonArray).map { it.jsonPrimitive.content })
-        assertEquals("5.0.0", health["min_client"]!!.jsonObject.text("android"))
-        assertTrue(AppVersion.VERSION.startsWith("5."))     // every 5.x app is served by server 5.0.0
-        // this app says android/5.x and is served; android/1.3.0 is refused
+        assertTrue("login-sig" in (health["features"] as JsonArray).map { it.jsonPrimitive.content })
+        assertEquals("6.0.0", health["min_client"]!!.jsonObject.text("android"))
+        assertTrue(AppVersion.VERSION.startsWith("6."))     // every 6.x app is served by server 6.0.0
+        // this app says android/6.x and is served; android/5.4.0 is refused
         server.prelogin("v5nobody")
         val e = assertFailsWith<SyncError> {
-            server.request("GET", "/v2/prelogin/v5nobody", headers = mapOf(AccountServer.CLIENT_HEADER to "android/1.3.0"))
+            server.request("GET", "/v2/prelogin/v5nobody", headers = mapOf(AccountServer.CLIENT_HEADER to "android/5.4.0"))
         }
-        assertContains(e.message!!, "5.0.0 or newer")
+        assertContains(e.message!!, "6.0.0 or newer")
     }
 
     // ===================================================================== 2. writes: only hybrid, always key_sig_pq; every batch sealed
