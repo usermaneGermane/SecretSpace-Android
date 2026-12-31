@@ -27,13 +27,15 @@ class LoginQuestionTest {
     /** Asked for what the user started; one yes is one more try, which does not ask for itself. */
     @Test fun onlyWhatTheUserStartedAsks() {
         val state = source("AppState.kt")
-        assertEquals(3, Regex("registerAgain = true").findAll(state).count())
+        assertEquals(5, Regex("registerAgain = true").findAll(state).count())
         for (call in listOf("again = { sync(registerAgain = true) }", "again = { connect(url, certificate, code, registerAgain = true) }",
-            "again = { signIn(url, certificate, username, password, kit, registerAgain = true, onNeedsKit) }")) {
+            "again = { signIn(url, certificate, username, password, kit, registerAgain = true, onNeedsKit) }",
+            "LoginQuestion({ logOut(proof, registerAgain = true) }",
+            "passwordFromServer(username, new, old, kit, registerAgain = true, onNeedsKit, onRefused, done)")) {
             assertTrue(call, call in state)
         }
-        // the sync at unlock and the first one of a new account: a message
-        assertEquals(1, Regex("""syncNow\(\w+, registerAgain\)""").findAll(state).count())
+        // Sync and logging out; the sync at unlock, one after a change and the first one of a new account: a message
+        assertEquals(2, Regex("""syncNow\(\w+, registerAgain\)""").findAll(state).count())
     }
 
     @Test fun theQuestionIsNotOverTheLockScreen() {
@@ -41,6 +43,13 @@ class LoginQuestionTest {
         val lock = state.substringAfter("fun lock(").substringBefore("\n    }\n")
         assertTrue("loginQuestion = null" in lock)
         assertTrue("else if (open === account) loginQuestion" in state)
+    }
+
+    /** One thing at a time: a log out started inside the password check would be refused, and say nothing at all. */
+    @Test fun whatTheMasterPasswordWasAskedForStartsAfterTheCheck() {
+        val prove = source("AppState.kt").substringAfter("fun prove(").substringBefore("\n    }\n")
+        assertTrue("after = { proof?.let { if (open?.account === account) ok(it) } }" in prove)
+        assertEquals(1, Regex("""\bok\(""").findAll(prove).count())
     }
 
     @Test fun theDialogIsTheAppsOwnAndANoIsTheWayOut() {

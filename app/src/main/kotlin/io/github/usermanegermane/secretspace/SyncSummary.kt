@@ -1,5 +1,6 @@
 package io.github.usermanegermane.secretspace
 
+import secretspace.core.AccountSync
 import secretspace.core.OpenAccount
 
 /** What a sync did, in lines (SyncSummaryTest). */
@@ -26,6 +27,22 @@ object SyncSummary {
         vaultList(report) + report.changes + report.leftForLater.map { "$it: left for the next Sync" } +
             report.tooNew.map { "$it: changed by a newer SecretSpace, nothing changed" } +
             report.readOnly.map { "$it: read only, nothing sent" }
+
+    /** The vaults that left the server or this phone: said also by a sync that is otherwise quiet. */
+    fun lostVaults(report: OpenAccount.SyncReport): List<String> {
+        val v = report.vaultList ?: return emptyList()
+        return vaultList(OpenAccount.SyncReport().also { only ->
+            only.vaultList = AccountSync.VaultChanges().also { it.removed += v.removed; it.gone += v.gone }
+        })
+    }
+
+    /** What a sync that ran by itself could not do without the user, in one message; null: nothing. */
+    fun waiting(report: OpenAccount.SyncReport, toCheckToo: Boolean = true): String? = (failed(report) +
+        (if (toCheckToo) report.toCheck.map { "$it: check its members, then it gets its new key (see Vaults)" } else emptyList()) +
+        (if (report.leftForLater.isEmpty()) emptyList() else listOf("Changes on both sides wait in " +
+            report.leftForLater.joinToString(", ") + ": press Sync to decide.")) +
+        report.tooNew.map { "$it: changed by a newer SecretSpace, nothing changed" } +
+        report.readOnly.map { "$it: read only, nothing sent" }).joinToString("\n").ifEmpty { null }
 
     /** Nothing of the account still waits: the account's line may say when it was synced. */
     fun complete(report: OpenAccount.SyncReport) =

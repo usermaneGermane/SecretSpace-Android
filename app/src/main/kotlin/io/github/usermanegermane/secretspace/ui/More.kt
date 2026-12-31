@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +42,7 @@ import secretspace.core.AccountSync
 import secretspace.core.ServerUnreachable
 import io.github.usermanegermane.secretspace.Prefs
 import io.github.usermanegermane.secretspace.Biometric
+import secretspace.core.OpenAccount
 import io.github.usermanegermane.secretspace.Question
 import io.github.usermanegermane.secretspace.Updates
 import io.github.usermanegermane.secretspace.Screen
@@ -66,7 +66,7 @@ fun ArchiveScreen(state: AppState, vaultId: String) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = Sp.l, end = Sp.l, bottom = Sp.xxl),
             verticalArrangement = Arrangement.spacedBy(Sp.s)) {
             item {
-                Muted(if (entries.isEmpty()) "Nothing archived." else "Archived entries of “${open.account.vaultFile(vaultId).name}”",
+                Muted(if (entries.isEmpty()) "Nothing archived." else "Archived entries of “${open.vaultName(vaultId)}”",
                     Modifier.padding(vertical = Sp.xs))
             }
             items(entries, key = { it["id"] as String }) { e ->
@@ -105,9 +105,10 @@ fun SettingsScreen(state: AppState) {
     val open = state.open ?: return
     @Suppress("UNUSED_VARIABLE") val redraw = state.version
     val account = open.account
-    val vaultId = state.vaultId ?: account.personalId
+    val vaultId = state.vaultId?.takeIf { it in open.data } ?: account.personalId       // not "All vaults"
     var removing by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
+    var wrong by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     Page("Settings", { state.screen = Screen.Vault }) {
         Body {
@@ -141,7 +142,7 @@ fun SettingsScreen(state: AppState) {
             if (account.canWrite(vaultId)) {
                 Gap(Sp.m)
                 Card {
-                    SectionLabel("Archive of “${account.vaultFile(vaultId).name}”")
+                    SectionLabel("Archive of “${open.vaultName(vaultId)}”")
                     val days = open.purgeDays(vaultId)
                     listOf(0, 30, 90, 180, 365).forEach { choice ->
                         RadioRow(days == choice, if (choice == 0) "Keep archived entries until I delete them"
@@ -149,8 +150,13 @@ fun SettingsScreen(state: AppState) {
                     }
                 }
             }
-            Gap(Sp.l)
-            QuietButton("Remove this account from this phone", { password = ""; removing = true }, danger = true)
+            if (account.server != null) {
+                Gap(Sp.m)
+                LogOutCard(state, open)
+            } else {
+                Gap(Sp.l)
+                QuietButton("Remove this account from this phone", { password = ""; wrong = null; removing = true }, danger = true)
+            }
             Gap(Sp.l)
             LinkButton("Privacy policy", { openLink(context, PRIVACY_POLICY) })
             Muted("SecretSpace for Android ${AppVersion.VERSION}", style = Type.caption)
@@ -160,24 +166,66 @@ fun SettingsScreen(state: AppState) {
         onDismissRequest = { removing = false }, containerColor = Look.c.card, shape = Radius.dialog,
         title = { Text("Remove “${account.username}” from this phone?", style = Type.heading) },
         text = { Column {
-            Text(if (account.server == null) "This account is on this phone only: removing it deletes all its " +
-                "passwords for good." else "The account stays on the server and your other devices. Changes not " +
-                "yet synced are lost.", style = Type.body, color = Look.c.muted)
+            Text("This account is on this phone only: removing it deletes all its passwords for good.",
+                style = Type.body, color = Look.c.muted)
             Gap(Sp.s)
             Field("Master password", password, { password = it }, secret = true)
+            wrong?.let { Text(it, style = Type.small, color = Look.c.danger) }
         } },
         confirmButton = { DangerButton("Remove", {
-            if (!account.checkPassword(password)) return@DangerButton state.say("That is not the master password.")
-            removing = false
-            val name = account.username
-            Biometric.turnOff(context, name)
-            state.lock()
-            state.store.deleteAccount(name)
-            Prefs.phoneLockNoticeForget(context, name)
-            Prefs.setLastSynced(context, name, null)
-            state.home()
-        }) },
+            wrong = null
+            state.prove(password, { wrong = it }) { proof ->
+                removing = false
+                state.removeAccount(proof)
+            }
+        }, enabled = password.isNotEmpty() && state.busy == null) },
         dismissButton = { QuietButton("Cancel", { removing = false }) },
+    )
+}
+
+/** Settings -> This device (6.0.1, the PC's): an account on a server leaves this phone, and nothing is lost unsaid. */
+@Composable
+private fun LogOutCard(state: AppState, open: OpenAccount) {
+    var asking by remember { mutableStateOf(false) }
+    Card {
+        SectionLabel("This device")
+        Text("Log out of this device", style = Type.bodyBold, color = Look.c.text)
+        Muted("Removes “${open.account.username}” from this phone. The account stays on your server.")
+        Gap(Sp.s)
+        QuietButton("Log out…", { asking = true }, enabled = state.busy == null)
+    }
+    if (asking) LogOutDialog(state, open) { asking = false }
+}
+
+@Composable
+private fun LogOutDialog(state: AppState, open: OpenAccount, dismiss: () -> Unit) {
+    var password by remember { mutableStateOf("") }
+    var haveKit by remember { mutableStateOf(false) }
+    var wrong by remember { mutableStateOf<String?>(null) }
+    val saveKit = rememberKitSaver(state, open)
+    AlertDialog(
+        onDismissRequest = dismiss, containerColor = Look.c.card, shape = Radius.dialog,
+        title = { Text("Log out of this device", style = Type.heading) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text("This removes the account and its vaults from this phone. They stay on your server and on your other " +
+                "devices. To come back you sign in with the server address, your master password and your Secret Key.",
+                style = Type.body, color = Look.c.muted)
+            Gap(Sp.s)
+            Field("Master password", password, { password = it; wrong = null }, secret = true)
+            wrong?.let { Text(it, style = Type.small, color = Look.c.danger) }
+            Gap(Sp.s)
+            CheckRow(haveKit, "I have my Secret Key or Emergency Kit", { haveKit = it })
+            QuietButton("Save kit…", { state.prove(password, { wrong = it }) { saveKit(it) } },
+                enabled = password.isNotEmpty() && state.busy == null)
+            if (password.isEmpty()) Muted("To save the kit, enter your master password first.", style = Type.caption)
+        } },
+        confirmButton = { MainButton("Log out", {
+            state.prove(password, { wrong = it }) { proof ->
+                dismiss()
+                state.logOut(proof)
+            }
+        }, enabled = password.isNotEmpty() && haveKit && state.busy == null) },
+        dismissButton = { QuietButton("Cancel", dismiss) },
     )
 }
 
@@ -304,6 +352,11 @@ private fun ServerSettings(state: AppState) {
             SwitchRow("Sync when I unlock", "On this phone. Questions wait until you press Sync.", atUnlock, true) { on ->
                 AccountSync.setSyncOnUnlock(open.account, on)
                 atUnlock = on
+            }
+            var afterChange by remember(open) { mutableStateOf(AccountSync.syncAfterChange(open.account)) }
+            SwitchRow("Sync after every change", "On this phone. Questions wait until you press Sync.", afterChange, true) { on ->
+                state.setSyncAfterChange(on)
+                afterChange = on
             }
             Gap(Sp.s)
             QuietButton("Change address or certificate…", { state.screen = Screen.Connect })

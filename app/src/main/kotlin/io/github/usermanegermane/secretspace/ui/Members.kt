@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -71,7 +70,7 @@ private sealed interface MemberAsk {
 fun MembersScreen(state: AppState, vaultId: String) {
     val open = state.open ?: return
     val context = LocalContext.current
-    val name = open.account.vaultFile(vaultId).name
+    val name = open.vaultName(vaultId)
     val owner = open.account.vaultRole(vaultId) == AccountStore.ROLE_OWNER
     var members by remember(vaultId) { mutableStateOf<List<AccountSync.Member>?>(null) }
     var ask by remember { mutableStateOf<MemberAsk?>(null) }

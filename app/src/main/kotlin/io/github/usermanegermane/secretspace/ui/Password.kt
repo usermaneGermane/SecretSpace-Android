@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -21,6 +20,7 @@ import io.github.usermanegermane.secretspace.AppState
 import io.github.usermanegermane.secretspace.Clipboard
 import io.github.usermanegermane.secretspace.Screen
 import secretspace.core.MasterProof
+import secretspace.core.OpenAccount
 import secretspace.core.kitText
 import secretspace.core.Passwords
 import secretspace.core.Disk.text
@@ -30,17 +30,8 @@ import secretspace.core.Disk.text
 fun PasswordSettings(state: AppState) {
     val open = state.open ?: return
     var changing by remember { mutableStateOf(false) }
-    var kitProof by remember { mutableStateOf<MasterProof?>(null) }
     var asking by remember { mutableStateOf<String?>(null) }
-    val kit = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) {
-        state.away = false
-        val proof = kitProof
-        kitProof = null
-        if (it == null || proof == null) return@rememberLauncherForActivityResult
-        if (state.open !== open) return@rememberLauncherForActivityResult state.say("SecretSpace was locked meanwhile: " +
-            "the kit was not saved.")
-        state.saveText(it, open.account.emergencyKit(proof), "Emergency Kit saved — print it or keep it offline")
-    }
+    val saveKit = rememberKitSaver(state, open)
     Card {
         SectionLabel("Master password")
         Muted(if (open.account.server != null) "A new one is changed on the server first; your other devices then " +
@@ -65,12 +56,30 @@ fun PasswordSettings(state: AppState) {
     when (asking) {
         "kit" -> MasterPasswordDialog(state, "Save Emergency Kit", "Enter your master password. The kit holds your " +
             "Secret Key.", "Save kit", { asking = null }) { proof ->
-            kitProof = proof
-            state.away = true
-            kit.launch("SecretSpace Emergency Kit - ${open.account.username}.txt")
+            saveKit(proof)
         }
         "phrase" -> MasterPasswordDialog(state, "New recovery phrase", "Enter your master password. Whoever has the " +
             "new words can open this account.", "Show new phrase", { asking = null }) { proof -> state.startNewPhrase(proof) }
+    }
+}
+
+/** Saves the Emergency Kit to a file the user picks, once the master password was right (Settings, and "Log out"). */
+@Composable
+fun rememberKitSaver(state: AppState, open: OpenAccount): (MasterProof) -> Unit {
+    var kitProof by remember { mutableStateOf<MasterProof?>(null) }
+    val kit = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) {
+        state.away = false
+        val proof = kitProof
+        kitProof = null
+        if (it == null || proof == null) return@rememberLauncherForActivityResult
+        if (state.open !== open) return@rememberLauncherForActivityResult state.say("SecretSpace was locked meanwhile: " +
+            "the kit was not saved.")
+        state.saveText(it, open.account.emergencyKit(proof), "Emergency Kit saved — print it or keep it offline")
+    }
+    return { proof ->
+        kitProof = proof
+        state.away = true
+        kit.launch("SecretSpace Emergency Kit - ${open.account.username}.txt")
     }
 }
 
