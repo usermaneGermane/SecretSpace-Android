@@ -44,10 +44,11 @@ change, so check each project's own website before you choose.
 ## In more detail
 
 The Android app of [SecretSpace](https://github.com/usermaneGermane/SecretSpace-Client-Windows),
-a password manager with its own sync server. **Version 6.0.0: everything the PC app
+a password manager with its own sync server. **Version 6.0.1: everything the PC app
 does with your vaults. Make an account on the phone only or on your server, or
 sign in to one there; unlock with your fingerprint, and fill in logins in other
-apps. New in 6.0.0: [a login for one server only](#new-in-600-a-login-for-one-server-only);
+apps. New in 6.0.1: [syncs by itself](#new-in-601-syncs-by-itself);
+in 6.0.0: [a login for one server only](#new-in-600-a-login-for-one-server-only);
 in 5.4.0: [security fixes](#new-in-540-security-fixes);
 in 5.1.12: [one vault no longer stops the sync of the others](#new-in-5112-one-vault-no-longer-stops-the-others);
 in 5.1.11: [the top buttons stay free during a sync](#new-in-5111-the-top-buttons-stay-free-during-a-sync);
@@ -113,6 +114,32 @@ on your own network. The iPhone app is a separate project.
 | 31. Android 17: the permission to reach a server on the local network, asked for when it is needed | done (5.1.10) |
 | 32. The fixes of the security review: a server cannot add members, delete your vaults or bring old keys back; autofill believes only checked browsers | done (5.4.0) |
 | 33. A login is signed for the server it is made to, and is worth nothing at another; accounts of 5.x move by themselves | done (6.0.0) |
+| 34. Sync after every change, with no change ever lost to a sync; log out of this device; a master password changed on another device | done (6.0.1) |
+
+## New in 6.0.1: syncs by itself
+
+- **Syncs after every change.** Add, edit, move, archive, restore or delete an
+  entry, and a moment later it is on your server. You can go on working
+  meanwhile. *Settings → Sync server → Sync after every change* turns it off,
+  for this phone and account.
+- **It never interrupts you.** It waits while a form or a dialog is open, and
+  questions wait until you press Sync. If your server can't be reached, the
+  line under your name says *Not synced yet, will try again*; the app tries
+  every five minutes while it is unlocked, and after the next unlock.
+- **Nothing you save during a sync is lost.** Until now a change saved in the
+  moment a sync ended could be overwritten. An open form also no longer puts
+  back what another device changed in the fields you did not touch.
+- **Log out of this device** (Settings) takes the place of *Remove this account
+  from this phone* for an account on a server. It syncs first. If something is
+  only on this phone, it says which vaults and how many entries, and removes
+  nothing until you decide.
+- **“Changed it on another device?”** After a wrong master password, an account
+  on a server can take over the new master password from there. What was not
+  synced yet stays on the phone and is synced then. After a recovery with the
+  12 words there is a new Secret Key too: type the one from the new kit.
+
+The server stays on 6.0.0. How a sync and your own changes keep out of each
+other's way is under [Syncing](#syncing-stage-3).
 
 ## New in 6.0.0: a login for one server only
 
@@ -792,9 +819,10 @@ screen uses a colour of its own.
   only: never opened *(5.1.5)*.
 - **Settings**, as on the PC: **Appearance** (as the phone is set, light or
   dark); **Lock** (as soon as you leave the app, or after 1 to 60 minutes
-  away); **Sync when I unlock** (a full sync, off until you turn it on;
-  questions wait for Sync. Whether you are still in each shared vault is
-  checked at every unlock either way); **Change address or certificate** of the server (no sign-up
+  away); **Sync after every change** (on until you turn it off) and
+  **Sync when I unlock** (a full sync, off until you turn it on); with both,
+  questions wait for Sync. (Whether you are still in each shared vault is
+  checked at every unlock either way.) **Change address or certificate** of the server (no sign-up
   code); **Post-quantum protection** (a status line: always on from 5.0, see
   [SecretSpace 5.0](#secretspace-50-post-quantum-only)); **Save kit** again; **Updates**: Check for a new version, and a
   check when the app starts (off until you turn it on). The check is one
@@ -825,6 +853,9 @@ screen uses a colour of its own.
   to a server (made there with the sign-up code, or, if the account is there
   already, without one), or stop syncing on this phone: the entries stay
   here and the server keeps its copy.
+- **Log out of this device** (Settings) *(6.0.1)*: a sync first, then the
+  account and its vaults go from this phone. What is only here is named
+  before anything is removed.
 
 ## How it is kept in step with the PC
 
@@ -900,8 +931,23 @@ and whichever side loses is kept as an earlier version, an archived copy or
 a second entry. Each change is signed into the vault's change log. In the
 lab test the phone and a PC of the same account take turns, through a real
 server: changes, a conflict settled each way, an edit made while the
-question was open (refused, nothing lost), an entry added to a vault
+question was open (kept, and synced), an entry added to a vault
 another account shares, and at the end the PC finds nothing left to merge.
+
+**You can change entries while a sync runs** *(6.0.1)*. A sync puts its merge
+in the place of a vault only if that vault is still the one it merged. If you
+saved something meanwhile, it does that vault again, with your change in it.
+What you save after that is newer than the copy agreed with the server, and
+goes with the next sync. `NoLostEditTest` saves a change before each single
+request of a sync, against a real server, and looks for it afterwards in
+memory, on disk and on a PC. Locking the app during a sync is safe too: after
+the next unlock the old sync writes nothing any more.
+
+**Sync after every change** *(6.0.1)* starts one second after the last change.
+Whether something is not synced yet is read from the vaults themselves, set
+against the copy last agreed with the server, so it is still known after the
+app was closed. After a login the server refuses, nothing syncs by itself until
+the next unlock or a press of Sync that gets through.
 
 ### Logging in to the server (6.0.0)
 
