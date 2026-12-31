@@ -67,6 +67,9 @@ class VaultSync(val account: Account, var server: AccountServer? = null, vaultId
     var skipped = false
         private set
     private var fingerprint: String? = null
+    /** The server's copy and this phone's base, as [prepare] had them. */
+    private var remoteCopy: Obj? = null
+    private var baseHere: Obj? = null
     private var remoteLog: List<Obj> = emptyList()
     private var logIn = false
     private var logOut = false
@@ -159,6 +162,8 @@ class VaultSync(val account: Account, var server: AccountServer? = null, vaultId
     private fun merge(local: Obj, revision: Int, remoteGiven: Obj?, loaded: Obj?, session: AccountServer): Merge.Result {
         val blobThere = remoteGiven != null
         this.revision = revision
+        remoteCopy = remoteGiven
+        baseHere = loaded
         fingerprint = fingerprint(local)
         firstPush = !blobThere
         val remote = remoteGiven ?: Entries.emptyVault()
@@ -237,7 +242,26 @@ class VaultSync(val account: Account, var server: AccountServer? = null, vaultId
             ((logOut || reformat || sealsOut || sealDue) && file.canWrite)
     }
 
-    fun commit(local: Obj, choices: Map<String, String>? = null): Obj {
+    /**
+     * Nothing to do ([hasWork]), but this phone's note of what was agreed is
+     * older: a sync broke off after it had sent, or another device made the
+     * same change. The note is made anew, or the vault would look unsynced
+     * ([Unsynced]) for ever.
+     */
+    fun agree(local: Obj) {
+        if (skipped || firstPush || logOut || sealsOut || reformat) return
+        val base = baseHere?.let { LinkedHashMap(it).apply { remove(Disk.BASE_ORIGIN_KEY) } }
+        if (base != null && Py.dumps(base, sortKeys = true) == Py.dumps(local, sortKeys = true)) return
+        account.onDisk { file.saveBase(local, baseOrigin(server!!.url, revision)) }
+    }
+
+    /**
+     * ``save`` writes the merge on this phone, in one step with the check that
+     * the vault is still ``local``: [ChangedMeanwhile] if not, and nothing was
+     * sent or written.
+     */
+    fun commit(local: Obj, choices: Map<String, String>? = null,
+               save: (Obj) -> Unit = { merged -> account.onDisk { file.save(merged) } }): Obj {
         val r = result ?: throw SyncError("Nothing prepared to commit.")
         if (fingerprint(local) != fingerprint) throw SyncError(
             "The vault changed while the sync was open. Press Sync again to merge the newer version.",
@@ -248,11 +272,16 @@ class VaultSync(val account: Account, var server: AccountServer? = null, vaultId
         val sealed = seal(local, merged, log)
         // Saved here first, then pushed: if the network fails in between, this
         // phone holds the merge and the next sync pushes it.
-        file.save(merged)
+        save(merged)
         if ((r.needsPush || firstPush || logOut || reformat || sealsOut || sealed) && file.canWrite) {
+            // The user's answers are in it, so what they were asked about is settled, also if the push fails now:
+            // the server's copy is the common ancestor from here on.
+            if (r.conflicts.isNotEmpty()) remoteCopy?.let { there ->
+                account.onDisk { file.saveBase(there, baseOrigin(server!!.url, revision)) }
+            }
             revision = server!!.putVault(file.hex, file.encryptForServer(merged), revision)
         }
-        file.saveBase(merged, baseOrigin(server!!.url, revision))
+        account.onDisk { file.saveBase(merged, baseOrigin(server!!.url, revision)) }
         return merged
     }
 

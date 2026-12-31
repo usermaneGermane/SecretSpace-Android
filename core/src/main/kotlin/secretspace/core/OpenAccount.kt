@@ -6,6 +6,7 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.ConcurrentHashMap
 
 /** A change refused because the vault is someone else's to change, or a newer app's. */
 class ReadOnlyVault(message: String) : Exception(message)
@@ -16,12 +17,19 @@ class ReadOnlyVault(message: String) : Exception(message)
  * the vault's signed change log and written at once, a reader's vault and a
  * newer app's left alone, and Sync with its questions.
  *
- * Not thread-safe: the app calls it from one thread (or one at a time).
+ * A sync runs beside the user (6.0.1): whatever they save meanwhile stays, in
+ * memory and on disk. Each vault's data is never changed in place but
+ * replaced by a new one, in one step with its file ([Account.onDisk]); a sync
+ * puts its merge there only if the vault is still the one it merged, and
+ * else does that vault again. What is saved after that is newer than the base
+ * and goes with the next sync.
  */
 class OpenAccount(val account: Account) {
     companion object {
         /** As many lines of a vault's change log as the PC's Activity shows. */
         const val ACTIVITY_SHOWN = 200
+        /** How often a sync does one vault again because the user goes on changing it. */
+        private const val TRIES = 5
 
         /**
          * The post-quantum state of an Activity line (SecretSpace 5.0,
@@ -34,7 +42,7 @@ class OpenAccount(val account: Account) {
         const val PQ_CLASSIC = "classic"
     }
 
-    val data = linkedMapOf<String, Obj>()
+    val data: MutableMap<String, Obj> = ConcurrentHashMap()
 
     class VaultInfo(val id: String, val name: String, val role: String, val canWrite: Boolean,
                     val shared: Boolean, val personal: Boolean, val goneFromServer: Boolean,
@@ -43,21 +51,23 @@ class OpenAccount(val account: Account) {
                     val checkMembers: Boolean = false)
 
     /** Read every vault from disk; returns the names of those that could not be read. */
-    fun load(): List<String> {
-        data.clear()
+    fun load(): List<String> = account.onDisk {
         val unreadable = mutableListOf<String>()
-        for (id in account.vaultIds()) {
+        val ids = account.vaultIds()
+        data.keys.retainAll(ids.toSet())
+        for (id in ids) {
             val file = account.vaultFile(id)
             try {
                 data[id] = if (file.hasFile) file.load() else Entries.emptyVault()
             } catch (e: Exception) {
+                data.remove(id)
                 unreadable += file.name
             }
         }
-        return unreadable
+        unreadable
     }
 
-    fun vaults(): List<VaultInfo> = account.vaultIds().filter { it in data }.map { id ->
+    fun vaults(): List<VaultInfo> = account.reading { account.vaultIds().filter { it in data }.map { id ->
         val file = account.vaultFile(id)
         val needs = Entries.neededVersion(data.getValue(id))
         VaultInfo(id, file.name, account.vaultRole(id), account.canWrite(id),
@@ -65,7 +75,11 @@ class OpenAccount(val account: Account) {
             account.vaultRecord(id)["gone_from_server"]?.toString() == "true",
             if (account.needsNewerApp(id)) (if (needs.isNotEmpty()) "SecretSpace $needs or newer" else "a newer SecretSpace") else "",
             account.vaultRecord(id).flag("check_members"))
-    }
+    } }
+
+    /** A vault's name for a screen; "" once a sync took it away. */
+    fun vaultName(vaultId: String): String =
+        account.reading { if (vaultId in account.vaultIds()) account.vaultFile(vaultId).name else "" }
 
     // ------------------------------------------------------------------ reading
     /** vault.sort_accounts: by date (undated last) or by name, A-Z on ties. */
@@ -86,7 +100,8 @@ class OpenAccount(val account: Account) {
     /** The entries of a vault the list shows: live (or archived), matching ``query``. */
     fun entries(vaultId: String, query: String = "", archived: Boolean = false,
                 order: String = "modified_desc"): List<Obj> {
-        val all = Entries.accountsOf(data.getValue(vaultId)).filter { Entries.isArchived(it) == archived }
+        val vault = data[vaultId] ?: return emptyList()             // removed by a sync a moment ago
+        val all = Entries.accountsOf(vault).filter { Entries.isArchived(it) == archived }
         val q = query.trim().lowercase()
         val found = if (q.isEmpty()) all else all.filter { e ->
             listOf("site", "username", "url").any { Py.text(e, it).lowercase().contains(q) }
@@ -115,7 +130,8 @@ class OpenAccount(val account: Account) {
      * the signed change log and the vault is written. Nothing is written,
      * and [ReadOnlyVault] raised, for a vault this account may only read.
      */
-    fun <T> change(vaultId: String, change: (Obj) -> T): T {
+    fun <T> change(vaultId: String, change: (Obj) -> T): T = account.onDisk {
+        if (vaultId !in data) throw NoSuchElementException("That vault is not on this phone any more. Nothing was saved.")
         val file = account.vaultFile(vaultId)
         if (!account.canWrite(vaultId)) throw ReadOnlyVault(
             if (account.needsNewerApp(vaultId)) "“${file.name}” was changed by a newer SecretSpace: update this one to change it."
@@ -128,15 +144,43 @@ class OpenAccount(val account: Account) {
         Changelog.record(working, before, account.username, account.keyset, file.hex, file.fmt)
         file.save(working)
         data[vaultId] = working
-        return result
+        result
+    }
+
+    /** What a sync writes: ``merged`` in place of ``taken``, unless the user changed the vault since it was taken. */
+    private fun replace(vaultId: String, taken: Obj, merged: Obj) = account.onDisk {
+        val file = account.vaultFile(vaultId)
+        if (data[vaultId] !== taken) throw ChangedMeanwhile(file.name)
+        file.save(merged)
+        data[vaultId] = merged
+    }
+
+    /** ``work`` on a vault as it is now; from the start when the user changed it meanwhile, a few times. */
+    private fun <T> untilUnchanged(work: () -> T): T {
+        repeat(TRIES - 1) {
+            try {
+                return work()
+            } catch (e: ChangedMeanwhile) {
+                // the newer one, then
+            }
+        }
+        return work()
     }
 
     fun add(vaultId: String, site: String, username: String, password: String, notes: String = "",
             totp: String = "", url: String = ""): Obj =
         change(vaultId) { Entries.addAccount(it, site, username, password, notes, totp, url) }
 
-    fun edit(vaultId: String, entryId: String, fields: Map<String, String?>): Boolean = change(vaultId) {
-        Entries.updateEntry(Entries.findEntry(it, entryId) ?: throw NoSuchElementException("That entry is gone."), fields)
+    /**
+     * ``was``: the fields as the form showed them when it was opened. Only what
+     * the user changed is written, so a form that was open over a sync does not
+     * put back what another device changed in the other fields.
+     */
+    fun edit(vaultId: String, entryId: String, fields: Map<String, String?>, was: Map<String, String?>? = null): Boolean {
+        val typed = if (was == null) fields else fields.filter { (field, value) -> value.orEmpty() != was[field].orEmpty() }
+        return change(vaultId) {
+            Entries.updateEntry(Entries.findEntry(it, entryId) ?: throw NoSuchElementException("That entry is gone."), typed)
+        }
     }
 
     fun archive(vaultId: String, entryId: String) = change(vaultId) { Entries.archiveAccount(it, entryId) }
@@ -150,7 +194,7 @@ class OpenAccount(val account: Account) {
     }
 
     /** Move a live entry to another vault; the original goes once the copy has arrived. */
-    fun move(fromId: String, entryId: String, toId: String): Obj? {
+    fun move(fromId: String, entryId: String, toId: String): Obj? = account.onDisk {
         if (!account.canWrite(toId)) throw ReadOnlyVault("“${account.vaultFile(toId).name}” is shared with you for reading only.")
         var moved: Obj? = null
         change(fromId) { source ->
@@ -159,15 +203,15 @@ class OpenAccount(val account: Account) {
             change(toId) { t -> t.clear(); t.putAll(target) }
         }
         finishMoves()
-        return moved
+        moved
     }
 
     // ------------------------------------------------------------------ the vaults (the PC's Vaults window)
     /** A new, empty vault on this phone; the next Sync puts it on the server. */
-    fun createVault(name: String): String {
+    fun createVault(name: String): String = account.onDisk {
         val made = account.createVault(name)
         data[made.hex] = made.load()
-        return made.hex
+        made.hex
     }
 
     /** The owner's new name for a vault; told to the server at the next Sync. */
@@ -201,7 +245,7 @@ class OpenAccount(val account: Account) {
      */
     fun putVaultBack(vaultId: String): String {
         val id = AccountSync.putVaultBack(account, vaultId)
-        if (id != vaultId) {
+        if (id != vaultId) account.onDisk {
             data.remove(vaultId)
             data[id] = account.vaultFile(id).load()
         }
@@ -243,8 +287,12 @@ class OpenAccount(val account: Account) {
 
     /** A new key for the vault, taking ``remove`` out in the same step; the vault is synced first. */
     fun changeKey(vaultId: String, remove: Collection<String> = emptyList()) {
-        data[vaultId] = AccountSync.sharing(account) {
-            AccountSync.changeKey(account, it, vaultId, data.getValue(vaultId), remove)
+        AccountSync.sharing(account) { server ->
+            // Changed meanwhile: that is noticed before anything goes to the server.
+            untilUnchanged {
+                val taken = data.getValue(vaultId)
+                AccountSync.changeKey(account, server, vaultId, taken, remove) { merged -> replace(vaultId, taken, merged) }
+            }
         }
     }
 
@@ -423,7 +471,7 @@ class OpenAccount(val account: Account) {
     private val ARCHIVED_AT = Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z""")
 
     /** Archived entries past each vault's keep-for limit go; returns how many. */
-    fun autoPurge(now: Instant = Instant.now()): Int {
+    fun autoPurge(now: Instant = Instant.now()): Int = account.onDisk {
         var total = 0
         for (id in data.keys.toList()) {
             val days = purgeDays(id)
@@ -438,11 +486,11 @@ class OpenAccount(val account: Account) {
             change(id) { d -> doomed.forEach { Entries.purgeAccount(d, it) } }
             total += doomed.size
         }
-        return total
+        total
     }
 
     /** moves.arrived_in + settle: originals whose copy is on the server (or on disk) go. */
-    fun finishMoves(): List<String> {
+    fun finishMoves(): List<String> = account.onDisk {
         val synced = mutableMapOf<String, Set<Any?>>()
         fun arrived(vaultId: String?, entryId: String?): Boolean {
             if (vaultId == null || vaultId !in data) return false
@@ -466,7 +514,19 @@ class OpenAccount(val account: Account) {
                 changed += id
             }
         }
-        return changed
+        changed
+    }
+
+    // ------------------------------------------------------------------ logging out (6.0.1)
+    /**
+     * The account leaves this phone, unless something is only here (looked at
+     * once more, in one step with the removal: false, and nothing happened).
+     * ``anyway``: the user was told what would be lost ([OnlyHere]).
+     */
+    fun leave(anyway: Boolean): Boolean = account.onDisk {
+        if (!anyway && (account.namesDamaged || Unsynced.of(this).isNotEmpty())) return@onDisk false
+        account.remove()
+        true
     }
 
     // ------------------------------------------------------------------ Sync
@@ -492,10 +552,12 @@ class OpenAccount(val account: Account) {
      * the next Sync. A vault with an error of its own goes into
      * [SyncReport.failed] and the others go on; no answer from the server or
      * a refused login ends the sync.
-     * Runs on a worker thread; ``decide`` may wait for the user.
+     * Runs on a worker thread; ``decide`` may wait for the user, who may go on
+     * working meanwhile. One at a time ([Account.atServer]).
      * ``registerAgain``: as for [AccountSync.loggedIn].
      */
-    fun sync(server: AccountServer? = null, registerAgain: Boolean = false, decide: (String, Merge.Result) -> Map<String, String>?): SyncReport {
+    fun sync(server: AccountServer? = null, registerAgain: Boolean = false,
+             decide: (String, Merge.Result) -> Map<String, String>?): SyncReport = account.atServer {
         // One login and one server object (its HTTP client keeps connections
         // for the next request) carry the whole sync; ``server``, when given,
         // is that object (a test's).
@@ -516,13 +578,13 @@ class OpenAccount(val account: Account) {
                     queue += finishMoves().filter { it in syncable() }
                 }
                 val id = queue.removeFirstOrNull() ?: break
-                syncOne(server, id, decide, report, retry = true)
+                syncOne(server, id, decide, report)
             }
             upgrade(server, report)
         } finally {
             server.logout()
         }
-        return report
+        report
     }
 
     /**
@@ -539,36 +601,57 @@ class OpenAccount(val account: Account) {
                 report.failed.none { failed -> failed.id == it }
         }
         if (waiting.isEmpty()) return
+        val taken = waiting.mapNotNull { id -> data[id]?.let { id to it } }.toMap()
         val done = try {
-            AccountSync.upgradeVaults(account, server, waiting.associateWith { data.getValue(it) })
+            // One the user changes meanwhile is left for the next sync.
+            AccountSync.upgradeVaults(account, server, taken) { id, merged -> replace(id, taken.getValue(id), merged) }
         } catch (e: SyncError) {
             return                                      // never stops a sync; the next one tries again
         }
-        for ((id, merged) in done) {
-            data[id] = merged
-            report.upgraded += account.vaultFile(id).name
-        }
+        for (id in done.keys) report.upgraded += account.vaultFile(id).name
         report.toCheck += waiting.filter { account.vaultRecord(it).flag("check_members") }.map { account.vaultFile(it).name }
     }
 
+    /** An answer the user gave in this sync, to use again if the vault has to be done once more. */
+    private class Answered(val conflict: Merge.Conflict, val choice: String) {
+        private fun plain(entry: Obj?) = entry?.let { Merge.content(it) }
+        fun fits(c: Merge.Conflict) = plain(c.local) == plain(conflict.local) && plain(c.remote) == plain(conflict.remote)
+    }
+
     private fun syncOne(server: AccountServer, id: String, decide: (String, Merge.Result) -> Map<String, String>?,
-                        report: SyncReport, retry: Boolean) {
+                        report: SyncReport) {
         val session = VaultSync(account, server, id)
         val name = session.file.name
-        try {
+        var moved = false
+        val answered = mutableMapOf<String, Answered>()
+        fun answers(result: Merge.Result): Map<String, String>? {
+            val known = result.conflicts.mapNotNull { c -> answered[c.id]?.takeIf { it.fits(c) }?.let { c.id to it.choice } }.toMap()
+            if (known.size == result.conflicts.size) return known
+            val choices = decide(name, result) ?: return null
+            for (c in result.conflicts) answered[c.id] = Answered(c, choices[c.id] ?: Merge.DEFAULT_RESOLUTION)
+            return choices
+        }
+        fun once() {
             val local = data[id] ?: throw SyncError("The vault on this phone cannot be read. Nothing was changed.")
             val result = session.prepare(local)
-            if (!session.hasWork()) return
-            val choices = if (result.conflicts.isEmpty()) null else decide(name, result) ?: run {
+            if (!session.hasWork()) return session.agree(local)
+            val choices = if (result.conflicts.isEmpty()) null else answers(result) ?: run {
                 report.leftForLater += name
                 return
             }
-            data[id] = session.commit(local, choices)
+            session.commit(local, choices) { merged -> replace(id, local, merged) }
             if (result.pulled > 0 || result.conflicts.isNotEmpty()) report.changes += "$name: ${result.summary()}"
             if (!account.canWrite(id) && result.needsPush) report.readOnly += name
-        } catch (e: Conflict409) {
-            if (retry) syncOne(server, id, decide, report, retry = false)      // the server moved on: merge again
-            else report.failed += AccountSync.FailedVault(id, name, e.message ?: "")
+        }
+        try {
+            while (true) {
+                try {
+                    return untilUnchanged(::once)
+                } catch (e: Conflict409) {
+                    if (moved) throw e
+                    moved = true                        // the server moved on: merge again
+                }
+            }
         } catch (e: NeedsNewerApp) {
             report.tooNew += name
         } catch (e: SyncError) {

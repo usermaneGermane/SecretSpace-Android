@@ -3,6 +3,7 @@ package secretspace.core
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import secretspace.core.Disk.flag
 import secretspace.core.Disk.int
@@ -517,15 +518,17 @@ object AccountSync {
      * yet (a member without PQ keys, a sync decision pending, a key changed
      * on another device meanwhile) is left for a later sync; nothing here is
      * an error the user must act on. One with a member who is not confirmed
-     * here is marked for the user (``check_members``).
+     * here is marked for the user (``check_members``). ``save``: as for [changeKey].
      */
-    fun upgradeVaults(account: Account, server: AccountServer, local: Map<String, Obj>): Map<String, Obj> {
+    fun upgradeVaults(account: Account, server: AccountServer, local: Map<String, Obj>,
+                      save: ((String, Obj) -> Unit)? = null): Map<String, Obj> {
         val done = linkedMapOf<String, Obj>()
         for (vaultId in account.vaultIds()) {
             if (vaultId == account.personalId || vaultId !in local) continue
             try {
                 if (!newKeyByItself(account, server, vaultId)) continue
-                done[vaultId] = changeKey(account, server, vaultId, local.getValue(vaultId))
+                done[vaultId] = changeKey(account, server, vaultId, local.getValue(vaultId),
+                    save = save?.let { write -> { merged -> write(vaultId, merged) } })
             } catch (e: SyncError) {
                 continue
             } catch (e: CryptoError) {
@@ -600,7 +603,7 @@ object AccountSync {
             } catch (e: LoginFailed) {
                 throw LoginFailed(
                     "The server did not accept this account's login. If the master password was changed on " +
-                        "another device, sign in from the server again with the new password.",
+                        "another device, lock SecretSpace, enter the new password and choose “Changed it on another device?”.",
                 )
             }
             account.noteLoginKnown(session.url)
@@ -643,7 +646,8 @@ object AccountSync {
      * unless it worked; the next Sync puts the vaults there.
      * ``registerAgain``: as for [loggedIn].
      */
-    fun connect(account: Account, url: String, caFile: String, signUpCode: String, registerAgain: Boolean = false): String {
+    fun connect(account: Account, url: String, caFile: String, signUpCode: String,
+                registerAgain: Boolean = false): String = account.atServer {
         account.requireNames()
         val login = account.loginKey
         val seed = account.loginSeed
@@ -685,7 +689,7 @@ object AccountSync {
         account.setServer(server.url, caFile)
         account.setPqPublished(published)              // (after: a new server forgets it)
         account.noteLoginKnown(server.url)
-        return outcome
+        outcome
     }
 
     // ------------------------------------------------------------------ the list of vaults
@@ -836,9 +840,14 @@ object AccountSync {
                         }
                     }
                     if (onServer == null) {
-                        account.markVault(vaultId, "on_server" to yes(true), "gone_from_server" to yes(false),
-                            "key_signer" to JsonPrimitive(account.username),
-                            "wrap_kinds" to JsonObject(mapOf(account.username to JsonPrimitive(ac.wrapKind(wrapped)))))
+                        account.onDisk {
+                            // Renamed while it went there: the new name goes with the next sync.
+                            val renamed = account.vaultFile(vaultId).name != file.name
+                            account.markVault(vaultId, "on_server" to yes(true), "gone_from_server" to yes(false),
+                                "key_signer" to JsonPrimitive(account.username),
+                                "wrap_kinds" to JsonObject(mapOf(account.username to JsonPrimitive(ac.wrapKind(wrapped)))),
+                                "rename_pending" to yes(renamed))
+                        }
                         changes.uploaded += file.name
                         continue
                     }
@@ -912,8 +921,12 @@ object AccountSync {
                     record = account.vaultRecord(vaultId)
                 }
                 if (record.flag("rename_pending")) {
+                    file = account.vaultFile(vaultId)       // as it is called now
                     server.renameVault(vaultId, file.sealedName())
-                    account.markVault(vaultId, "rename_pending" to yes(false))
+                    // Renamed once more meanwhile: that name goes with the next sync.
+                    account.onDisk {
+                        if (account.vaultFile(vaultId).name == file.name) account.markVault(vaultId, "rename_pending" to yes(false))
+                    }
                     continue
                 }
                 val name = try {
@@ -921,10 +934,12 @@ object AccountSync {
                 } catch (e: Exception) {
                     continue                                // an unreadable name changes nothing
                 }
-                if (name != file.name) {
-                    try {
+                account.onDisk {
+                    val here = account.vaultFile(vaultId).name
+                    // (renamed here a moment ago: that name goes to the server with the next sync)
+                    if (name != here && !account.vaultRecord(vaultId).flag("rename_pending")) try {
                         account.renameVault(vaultId, name, pending = false)
-                        changes.renamed += file.name to name
+                        changes.renamed += here to name
                     } catch (e: IllegalArgumentException) {
                         // taken here: keep this device's name
                     }
@@ -964,7 +979,7 @@ object AccountSync {
      * is deleted anywhere, so a vault never comes back after being deleted
      * here. Someone else's vault is left, not deleted: it stays for the others.
      */
-    fun deleteVault(account: Account, vaultId: String) {
+    fun deleteVault(account: Account, vaultId: String) = account.atServer {
         val record = account.vaultRecord(vaultId)
         if (account.server != null && record.flag("on_server") && !record.flag("gone_from_server")) {
             val server = loggedIn(account)
@@ -984,23 +999,23 @@ object AccountSync {
      * (the PC's put_vault_back). Returns its id, a new one when the server has
      * another vault under the old one.
      */
-    fun putVaultBack(account: Account, vaultId: String): String {
-        if (account.vaultRecord(vaultId).flag("id_taken")) return account.renewVault(vaultId).hex
+    fun putVaultBack(account: Account, vaultId: String): String = account.atServer { account.onDisk {
+        if (account.vaultRecord(vaultId).flag("id_taken")) return@onDisk account.renewVault(vaultId).hex
         account.markVault(vaultId, "on_server" to yes(false), "gone_from_server" to yes(false),
             "role" to JsonPrimitive(AccountStore.ROLE_OWNER), "key_generation" to JsonPrimitive(0),
             "members" to JsonPrimitive(1), "key_signer" to JsonPrimitive(account.username),
             "confirmed_members" to JsonObject(emptyMap()), "check_members" to yes(false))
         account.vaultFile(vaultId).basePath.delete()      // agreed with a vault that is gone
-        return vaultId
-    }
+        vaultId
+    } }
 
     /**
      * A new master password. On a server, the server learns it first: if it
      * cannot be reached nothing changes anywhere (account_sync.change_password).
      */
-    fun changePassword(account: Account, newPassword: String) {
+    fun changePassword(account: Account, newPassword: String): Unit = account.atServer {
         if (newPassword.isEmpty()) throw IllegalArgumentException("Enter a new master password.")
-        if (account.server == null) return account.changePassword(newPassword)
+        if (account.server == null) return@atServer account.changePassword(newPassword)
         val server = loggedIn(account)
         try {
             account.changePassword(newPassword) { sealed, login, seed ->
@@ -1016,6 +1031,12 @@ object AccountSync {
 
     fun setSyncOnUnlock(account: Account, on: Boolean) = account.setInfo("sync_on_unlock", JsonPrimitive(on))
 
+    /** Settings -> Sync after every change (6.0.1): on this device, on until turned off (the PC's sync_after_change). */
+    fun syncAfterChange(account: Account): Boolean =
+        account.server != null && (account.info["sync_after_change"] as? JsonPrimitive)?.booleanOrNull != false
+
+    fun setSyncAfterChange(account: Account, on: Boolean) = account.setInfo("sync_after_change", JsonPrimitive(on))
+
     /**
      * Right after every unlock, whatever "Sync when I unlock" says (owner,
      * 2026-11-30; the PC's check_membership): is this account still a member
@@ -1029,11 +1050,11 @@ object AccountSync {
      * reached throws (the caller says nothing: the vaults stay as they were
      * until the server answers).
      */
-    fun checkMembership(account: Account, given: AccountServer? = null): List<String> {
+    fun checkMembership(account: Account, given: AccountServer? = null): List<String> = account.atServer {
         val server = loggedIn(account, given)
         val listed: Set<String>
         try {
-            if (!server.hasVaults() || !server.hasSignedKeys()) return emptyList()
+            if (!server.hasVaults() || !server.hasSignedKeys()) return@atServer emptyList()
             listed = vaultsListed(account, server.me()).first.keys
         } finally {
             server.logout()
@@ -1047,7 +1068,7 @@ object AccountSync {
             account.deleteVault(vaultId)
             removed += name
         }
-        return removed
+        removed
     }
 
     // ------------------------------------------------------------------ sharing (the PC's phase 4)
@@ -1062,13 +1083,13 @@ object AccountSync {
     }
 
     /** A server session that can share, for ``work``; logged out after. */
-    fun <T> sharing(account: Account, work: (AccountServer) -> T): T {
+    fun <T> sharing(account: Account, work: (AccountServer) -> T): T = account.atServer {
         val server = loggedIn(account)
         try {
             if (!server.hasSharing() || !server.hasSignedKeys()) throw SyncError(
                 "This server cannot share vaults yet: it needs SecretSpace Server 2.0.0 or newer.",
             )
-            return work(server)
+            work(server)
         } finally {
             server.logout()
         }
@@ -1133,16 +1154,19 @@ object AccountSync {
      * The new key goes only to members confirmed for this vault on this phone
      * ([isConfirmed]); with anyone else staying it is not made at all:
      * [MembersNotConfirmed], or [KeyChanged] for keys other than those seen.
+     *
+     * ``save``: as for [VaultSync.commit]. What the user saves after it is in
+     * the file, which gets the new key as it then is; the next sync sends it.
      */
     fun changeKey(account: Account, server: AccountServer, vaultId: String, local: Obj,
-                  remove: Collection<String> = emptyList()): Obj {
+                  remove: Collection<String> = emptyList(), save: ((Obj) -> Unit)? = null): Obj {
         if (account.vaultRole(vaultId) != AccountStore.ROLE_OWNER) throw SyncError("Only an owner of this vault can do that.")
         val sync = VaultSync(account, server, vaultId)
         val result = sync.prepare(local)
         if (result.conflicts.isNotEmpty()) throw SyncError(
             "This vault has changes here and on the server that need your decision. Press Sync first, then try again.",
         )
-        val merged = sync.commit(local)
+        val merged = if (save == null) sync.commit(local) else sync.commit(local, save = save)
         if (Entries.tooNew(merged)) throw SyncError(
             "This vault was changed by a newer SecretSpace. Update SecretSpace, then try again.",
         )
@@ -1204,7 +1228,9 @@ object AccountSync {
         account.rekeyVault(vaultId, wrapped.getValue(account.username), generation.toInt())
         account.markVault(vaultId, "key_signer" to JsonPrimitive(account.username))
         noteWrapKinds(account, vaultId, wrapped.mapValues { ac.wrapKind(it.value) }, replace = true)
-        account.vaultFile(vaultId).saveBase(merged, baseOrigin(server.url, view.int("revision") ?: (sync.revision + 1)))
+        account.onDisk {
+            account.vaultFile(vaultId).saveBase(merged, baseOrigin(server.url, view.int("revision") ?: (sync.revision + 1)))
+        }
         account.markVault(vaultId, "members" to JsonPrimitive(staying.size), "check_members" to yes(false))
         account.keepConfirmed(vaultId, staying)
         return merged
@@ -1232,9 +1258,13 @@ object AccountSync {
      * An account from before 6.0 hands in its login's public key here, unless
      * this phone (or the caller: ``loginKnown``) knows that the server has it:
      * [LoginForgotten], until the user says ``registerAgain``.
+     *
+     * ``openOnly``: an account that is on this device already is only opened
+     * ([passwordFromServer]); its vaults are left to the sync that follows.
      */
     fun signIn(store: AccountStore, url: String, caFile: String, username: String, password: String,
-               secretKeyText: String? = null, registerAgain: Boolean = false, loginKnown: Boolean = false): SignedIn {
+               secretKeyText: String? = null, registerAgain: Boolean = false, loginKnown: Boolean = false,
+               openOnly: Boolean = false): SignedIn {
         val server = AccountServer(url, caFile)
         server.checkApi()
         val pre = server.prelogin(username)
@@ -1285,6 +1315,7 @@ object AccountSync {
                 "url" to JsonPrimitive(url.trimEnd('/')), "ca_file" to JsonPrimitive(caFile),
             )), seed)
             account.noteLoginKnown(server.url)
+            if (openOnly && hadIt && account.hasVaultFile) return SignedIn(account, null, VaultChanges())
             var data: Obj? = null
             if (!hadIt || !account.hasVaultFile) {
                 val stored = server.getVault(me.text("personal_vault")!!)
@@ -1308,6 +1339,42 @@ object AccountSync {
             return SignedIn(account, data, changes)
         } finally {
             server.logout()
+        }
+    }
+
+    // ------------------------------------------------------------------ a master password changed elsewhere (6.0.1)
+    /** The old master password does not open what this device keeps. */
+    class WrongOldPassword : Exception("The old master password is not right. Nothing on this phone was changed.")
+
+    /**
+     * "Changed it on another device?": an account that is on this device, and
+     * whose master password was changed on another one, opens with the new one.
+     * The sign-in of [signIn], to the server and with the certificate and the
+     * name this device has for it.
+     *
+     * The Secret Key kept here opens with the old password only
+     * ([WrongOldPassword]), or is typed (``secretKeyText``). [LoginFailed]:
+     * the server does not take the new one, or the account was recovered with its
+     * 12 words and has a new Secret Key, which must be typed then. Until the server took it nothing
+     * here changes; the vaults stay as they are, with whatever was not synced.
+     */
+    fun passwordFromServer(store: AccountStore, username: String, newPassword: String, oldPassword: String,
+                           secretKeyText: String? = null, registerAgain: Boolean = false): Account {
+        val server = store.serverOf(username) ?: throw SyncError("This account is not on a server.")
+        val typed = secretKeyText?.takeIf { it.isNotBlank() }
+        val secret = typed ?: try {
+            ac.formatSecretKey(store.secrets.unprotect(store.readAnyInfo(username)["secret_key"], username, oldPassword))
+        } catch (e: SecretKeyUnavailable) {
+            throw SecretKeyNeeded(username, e.mayPass)
+        } catch (e: CryptoError) {
+            throw WrongOldPassword()
+        }
+        try {
+            return signIn(store, server.text("url")!!, server.text("ca_file") ?: "", username, newPassword, secret,
+                registerAgain, openOnly = true).account
+        } catch (e: LoginFailed) {
+            throw LoginFailed("Your server does not accept this new master password" +
+                (if (typed != null) " with this Secret Key" else "") + ". Nothing on this phone was changed.")
         }
     }
 }
