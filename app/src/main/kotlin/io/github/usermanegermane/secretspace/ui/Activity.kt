@@ -27,7 +27,7 @@ import secretspace.core.Times
 fun ActivityScreen(state: AppState, vaultId: String) {
     val open = state.open ?: return
     @Suppress("UNUSED_VARIABLE") val redraw = state.version
-    val name = open.account.vaultFile(vaultId).name
+    val name = open.vaultName(vaultId)
     val rows = open.activity(vaultId)
     val unknown = open.sealedWithoutKeys(vaultId) + rows.filter { it.state == Changelog.UNKNOWN }.map { it.by }
     val ignored = if (rows.isNotEmpty()) open.ignoredSeals(vaultId) else emptyList()
@@ -82,7 +82,7 @@ fun ActivityScreen(state: AppState, vaultId: String) {
 @Composable
 fun ServerLogScreen(state: AppState, vaultId: String) {
     val open = state.open ?: return
-    val name = open.account.vaultFile(vaultId).name
+    val name = open.vaultName(vaultId)
     var lines by remember(vaultId) { mutableStateOf<List<Pair<String, String>>?>(null) }
     // Once, and after a sync that still runs.
     var asked by remember(vaultId) { mutableStateOf(false) }

@@ -45,6 +45,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.usermanegermane.secretspace.OpenDialogs
 import kotlin.math.ceil
 
 // ---------------------------------------------------------------------- a screen
@@ -343,3 +346,20 @@ fun Rule() = Box(Modifier.fillMaxWidth().padding(vertical = Sp.s).height(1.dp).b
 
 /** Text that may break only where a person would: after a dash of a Secret Key, between groups. */
 fun breakAtDashes(text: String) = text.replace("-", "-​")
+
+/** While this is on the screen a dialog is up ([OpenDialogs]). */
+@Composable
+fun DialogUp() = DisposableEffect(Unit) {
+    OpenDialogs.opened()
+    onDispose { OpenDialogs.closed() }
+}
+
+/** Material's dialog, counted: every dialog of the app goes through this one, so that no sync starts by itself behind it. */
+@Composable
+fun AlertDialog(onDismissRequest: () -> Unit, containerColor: Color, shape: Shape, title: @Composable () -> Unit,
+                text: @Composable () -> Unit, confirmButton: @Composable () -> Unit,
+                dismissButton: @Composable (() -> Unit)? = null) {
+    DialogUp()
+    androidx.compose.material3.AlertDialog(onDismissRequest = onDismissRequest, confirmButton = confirmButton,
+        dismissButton = dismissButton, title = title, text = text, shape = shape, containerColor = containerColor)
+}

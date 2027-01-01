@@ -6,9 +6,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
@@ -19,9 +21,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import io.github.usermanegermane.secretspace.AppState
+import io.github.usermanegermane.secretspace.AutoSyncRules
 import io.github.usermanegermane.secretspace.LoginQuestion
 import io.github.usermanegermane.secretspace.Screen
+import secretspace.core.OnlyHere
 
 /** Once per account, after 5.1.7 renewed how its Secret Key is kept. Only OK closes it. */
 @Composable
@@ -67,6 +72,20 @@ private fun LoginForgottenDialog(state: AppState) =
     ConfirmDialog(LoginQuestion.TITLE, LoginQuestion.TEXT, LoginQuestion.YES, danger = true,
         dismiss = { state.answerLogin(false) }, yes = { state.answerLogin(true) })
 
+/** Log out: something may be only on this phone. Cancel is the button that stands out. */
+@Composable
+private fun OnlyHereDialog(state: AppState, found: OnlyHere) {
+    AlertDialog(
+        onDismissRequest = { state.stayLoggedIn() }, containerColor = Look.c.card, shape = Radius.dialog,
+        title = { Text("Log out anyway?", style = Type.heading) },
+        text = { Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+            Text(found.text, style = Type.body, color = Look.c.muted)
+        } },
+        confirmButton = { MainButton("Cancel", { state.stayLoggedIn() }) },
+        dismissButton = { DangerButton("Log out anyway", { state.logOutAnyway() }) },
+    )
+}
+
 /** The screen the state names, the line saying what runs, messages, and a sync's question. */
 @Composable
 fun Root(state: AppState) {
@@ -82,9 +101,14 @@ fun Root(state: AppState) {
     LocalAccessDialogs(state.local)
     if (state.local.prompt != null || state.local.refused) Unit         // one dialog at a time
     else if (state.loginQuestion != null) LoginForgottenDialog(state)
+    else if (state.onlyHere != null) OnlyHereDialog(state, state.onlyHere!!)
     else if (state.syncTrouble != null) SyncTroubleDialog(state, state.syncTrouble!!)
     else if (state.namesNotice && state.busy == null) NamesDamagedNotice(state)
     else if (state.phoneLockNotice && state.question == null && state.busy == null) PhoneLockNotice(state)
+    // A sync that ran by itself took away the vault on the screen.
+    @Suppress("UNUSED_VARIABLE") val redraw = state.version
+    val gone = AutoSyncRules.vaultOf(state.screen)?.let { id -> state.open?.let { id !in it.data } } == true
+    if (gone) LaunchedEffect(state.screen) { state.screen = Screen.Vault }
     Scaffold(containerColor = Look.c.bg, snackbarHost = {
         SnackbarHost(snackbar) { data ->
             // A toast as on the PC: the card colour, the text colour, a quiet Dismiss.
@@ -94,7 +118,7 @@ fun Root(state: AppState) {
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).background(Look.c.bg)) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                when (val screen = state.screen) {
+                if (!gone) when (val screen = state.screen) {
                     Screen.Welcome -> WelcomeScreen(state)
                     Screen.SignIn -> SignInScreen(state)
                     Screen.Create -> CreateScreen(state)

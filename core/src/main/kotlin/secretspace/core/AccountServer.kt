@@ -49,6 +49,10 @@ class ServerUnreachable(val url: String, val detail: String) : SyncError(
 class LoginFailed(message: String) : SyncError(message) {
     override val endsSync get() = true
 }
+/** The server has had too many (failed) logins and takes none for a moment. */
+class TooManyLogins(message: String) : SyncError(message) {
+    override val endsSync get() = true
+}
 /**
  * The server says it has never seen this account's login signature, though
  * this phone knows it has. It is not handed in again unasked: that is what a
@@ -75,6 +79,8 @@ class MembersNotConfirmed(val names: List<String>) : SyncError(
     "Check the members of this vault first. Not confirmed on this phone: ${names.joinToString(", ")}. Nothing was changed.",
 )
 class NeedsNewerApp(message: String) : SyncError(message)
+/** The user changed the vault while a sync had it in hand: nothing was written over that; the vault is synced again. */
+class ChangedMeanwhile(name: String) : SyncError("“$name” was changed during the sync. Nothing is lost: press Sync again.")
 
 /**
  * Makes a request's body from the certificate of the connection it goes over
@@ -401,6 +407,7 @@ open class AccountServer(url: String, private val caFile: String = "", private v
         }
         return when (status) {
             401 -> LoginFailed(message.ifEmpty { "The server did not accept the login." })
+            429 -> TooManyLogins(message.ifEmpty { "Too many logins at once. Wait a minute, then try again." })
             412 -> SignAgain(message.ifEmpty { "The login took too long. Try again." })
             409, 428 -> Conflict409(message.ifEmpty { "The vault changed on the server." })
             else -> SyncError(message.ifEmpty { "Server error $status." })

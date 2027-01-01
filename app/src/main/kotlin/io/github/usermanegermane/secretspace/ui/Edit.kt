@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
@@ -67,6 +66,8 @@ fun EditScreen(state: AppState, vaultId: String, entryId: String?) {
     var url by remember { mutableStateOf(Py.text(entry, "url")) }
     var totp by remember { mutableStateOf(Py.text(entry, "totp")) }
     var notes by remember { mutableStateOf(Py.text(entry, "notes")) }
+    // What the form showed: only what is changed here is written, whatever a sync brings meanwhile.
+    val was = remember { listOf("site", "username", "password", "url", "totp", "notes").associateWith { Py.text(entry, it) } }
     var target by remember { mutableStateOf(vaultId) }
     val choices = if (entryId == null) open.vaults().filter { it.canWrite } else emptyList()
     var generating by remember { mutableStateOf(false) }
@@ -76,7 +77,9 @@ fun EditScreen(state: AppState, vaultId: String, entryId: String?) {
     val totpProblem = Totp.check(totp)
     val (cleanUrl, urlProblem) = Weblink.clean(url)
     val back = { state.screen = if (entryId == null) Screen.Vault else Screen.Entry(vaultId, entryId) }
-    Page(if (entry == null) "New entry" else "Edit entry", back) {
+    // The form goes once it is saved; if it could not be, what was typed is still there.
+    val saved = { if (state.screen == Screen.Edit(vaultId, entryId)) back() }
+    Page(if (entryId == null) "New entry" else "Edit entry", back) {
         Body {
             if (choices.size > 1) {
                 Card {
@@ -115,12 +118,10 @@ fun EditScreen(state: AppState, vaultId: String, entryId: String?) {
                 val fields = mapOf("site" to site.trim(), "username" to username.trim(), "password" to password,
                     "url" to cleanUrl, "totp" to totp.trim(), "notes" to notes)
                 if (entryId == null) {
-                    state.change { it.add(target, fields.getValue("site"), fields.getValue("username"), password,
+                    state.change(done = saved) { it.add(target, fields.getValue("site"), fields.getValue("username"), password,
                         notes, fields.getValue("totp"), fields.getValue("url")) }
-                    state.screen = Screen.Vault
                 } else {
-                    state.change { it.edit(vaultId, entryId, fields) }
-                    state.screen = Screen.Entry(vaultId, entryId)
+                    state.change(done = saved) { it.edit(vaultId, entryId, fields, was) }
                 }
             }, Modifier.fillMaxWidth(), enabled = site.isNotBlank() && totpProblem.isEmpty() && urlProblem.isEmpty() &&
                 state.busy == null)
@@ -134,7 +135,7 @@ fun EditScreen(state: AppState, vaultId: String, entryId: String?) {
     }
     askingSecret?.let { reveal ->
         MasterPasswordDialog(state, "Show 2FA secret", "Enter your master password to see the 2FA secret of " +
-            "“${Py.text(entry, "site").take(40)}”. SecretSpace asks every time.", "Show secret",
+            "“${was.getValue("site").take(40)}”. SecretSpace asks every time.", "Show secret",
             { askingSecret = null }) { reveal() }
     }
 }
@@ -191,6 +192,7 @@ private fun ScanDialog(state: AppState, onDismiss: () -> Unit, onFound: (String)
         if (!allowed) { state.away = true; ask.launch(Manifest.permission.CAMERA) }
         onDispose { }
     }
+    DialogUp()
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize()) {
             if (allowed) CameraPreview(onFound) { problem -> state.say(problem); onDismiss() }

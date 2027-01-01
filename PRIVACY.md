@@ -89,9 +89,10 @@ The store updates the app, under the store's own privacy policy.
 
 ## How to delete your data
 
-- **An account on this phone:** *Settings → Remove this account from this
+- **An account on this phone:** *Settings → Log out of this device*, or, for an
+  account that is on this phone only, *Settings → Remove this account from this
   phone*, with your master password. It deletes the account, its vaults and the
-  keys kept for it. If the account is on this phone only, it is gone for good.
+  keys kept for it. An account that is on this phone only is gone for good.
   The app's settings, the server's certificate and a count of wrong passwords,
   if there is one, stay until you uninstall the app, which deletes everything
   the app keeps.

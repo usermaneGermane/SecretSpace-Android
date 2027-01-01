@@ -164,7 +164,7 @@ class FillActivity : FragmentActivity() {
                             QuietButton("Close", { finish() }, Modifier.fillMaxWidth())
                         } else if (state.open == null) Unlock()
                         else Pick(domain, scheme, app) { entry -> if (Matching.mayPick(entry, scheme)) fill(entry, userId, passId) }
-                        state.message?.let { Gap(Sp.s); Text(it, style = Type.small, color = Look.c.danger) }
+                        (state.message ?: state.unlockError?.second?.takeIf { state.open == null })?.let { Gap(Sp.s); Text(it, style = Type.small, color = Look.c.danger) }
                     }
                 }
             }

@@ -40,7 +40,7 @@ fun membersLeft(found: List<AccountSync.MemberToCheck>, removing: Set<String>): 
 fun CheckMembersScreen(state: AppState, vaultId: String, remove: String?, newKey: Boolean) {
     val open = state.open ?: return
     if (vaultId !in open.data) return
-    val name = open.account.vaultFile(vaultId).name
+    val name = open.vaultName(vaultId)
     val owner = open.account.vaultRole(vaultId) == AccountStore.ROLE_OWNER
     var found by remember(vaultId) { mutableStateOf<List<AccountSync.MemberToCheck>?>(null) }
     var removing by remember(vaultId) { mutableStateOf(setOfNotNull(remove)) }

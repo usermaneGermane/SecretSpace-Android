@@ -11,7 +11,9 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -20,18 +22,22 @@ import secretspace.core.AdminPage
 import secretspace.core.Disk.text
 import secretspace.core.AccountStore
 import secretspace.core.AccountSync
+import secretspace.core.AutoSync
 import secretspace.core.Merge
 import secretspace.core.NeedsConversion
 import secretspace.core.NewAccount
+import secretspace.core.OnlyHere
 import secretspace.core.OpenAccount
 import secretspace.core.CryptoError
 import secretspace.core.DeviceSecretStore
 import secretspace.core.Lockout
+import secretspace.core.LoginFailed
 import secretspace.core.LoginForgotten
 import secretspace.core.MasterProof
 import secretspace.core.Recovery
 import secretspace.core.SecretKeyNeeded
 import secretspace.core.ServerUnreachable
+import secretspace.core.Unsynced
 import java.io.File
 
 /** Where the app is. */
@@ -122,11 +128,18 @@ class AppState(private val context: Context) {
     var loginQuestion by mutableStateOf<LoginQuestion?>(null)
         private set
 
-    /** "Synced 14:05", "Offline · synced 14:05" or "On this phone only". */
+    /** The account a wrong master password was just typed for, and what was wrong (the login card says it). */
+    var unlockError by mutableStateOf<Pair<String, String>?>(null)
+    /** "Log out of this device": something may be only here, so the user is asked once more. */
+    var onlyHere by mutableStateOf<OnlyHere?>(null)
+        private set
+
+    /** "Synced 14:05", "Offline · synced 14:05", "Not synced yet, will try again" or "On this phone only". */
     val whereText: String get() {
         version                                                // read: a sync that ended draws the line again
         val account = open?.account
         if (account?.server == null) return "On this phone only"
+        auto.note?.let { return it.text }
         return secretspace.core.Times.synced(Prefs.lastSynced(context, account.username), offline)
     }
 
@@ -167,8 +180,9 @@ class AppState(private val context: Context) {
      * One thing at a time: with the account open, what is asked for meanwhile is refused in words.
      * ``again``: does the same once more, now registering the login again; asked first when the
      * server has forgotten it ([LoginForgotten]). Without it that is a message like any other.
+     * ``after``: once this one is over, whatever it ended in; only there may another one start.
      */
-    fun run(what: String, again: (() -> Unit)? = null, work: suspend () -> Unit) {
+    fun run(what: String, again: (() -> Unit)? = null, after: () -> Unit = {}, work: suspend () -> Unit) {
         busy?.let {
             if (open != null) say(stillRunning(it))
             return
@@ -190,14 +204,26 @@ class AppState(private val context: Context) {
                 busy = null
                 changed()
             }
+            after()
         }
     }
 
     // ------------------------------------------------------------------ getting in
+    /** The account that was open last. A sync it was locked over may still be ending. */
+    private var last: OpenAccount? = null
+
+    /** Before an account is read from this phone again: that sync writes nothing any more (6.0.1). */
+    private suspend fun closeLast() {
+        val before = last ?: return
+        last = null
+        withContext(Dispatchers.IO) { before.account.close() }
+    }
+
     fun signIn(url: String, certificate: Uri?, username: String, password: String, kit: String,
                registerAgain: Boolean = false, onNeedsKit: () -> Unit): Unit = run("Signing in…",
         again = { signIn(url, certificate, username, password, kit, registerAgain = true, onNeedsKit) }) {
         val ca = withContext(Dispatchers.IO) { certificate?.let { keepCertificate(it, url) } ?: "" }
+        closeLast()
         try {
             val signed = withContext(Dispatchers.Default) {
                 AccountSync.signIn(store, url.trim(), ca, username.trim(), password, kit.ifBlank { null },
@@ -251,6 +277,7 @@ class AppState(private val context: Context) {
         c.code = code
         val url = c.url
         if (url == null) return run("Creating the account…") {
+            closeLast()
             val account = withContext(Dispatchers.IO) { c.made.createHere(store) }
             creating = null
             opened(OpenAccount(account), null)
@@ -258,13 +285,13 @@ class AppState(private val context: Context) {
                 "see Settings → Sync server.")
         }
         run("Creating the account…") {
+            closeLast()
             val account = withContext(Dispatchers.Default) { c.made.createOn(store, url, c.caFile, code) }
             creating = null
             val open = OpenAccount(account)
             opened(open, null)
             try {
-                val report = withContext(Dispatchers.IO) { open.sync { _, _ -> null } }
-                synced(open, report)
+                val report = syncNow(open)
                 if (report.failed.isEmpty()) say("Account “${account.username}” created and on the server")
                 else tell(open, report, "Account “${account.username}” created. ")
             } catch (e: Exception) {
@@ -292,7 +319,11 @@ class AppState(private val context: Context) {
 
     fun unlock(username: String, password: String, kit: String?, onNeedsKit: () -> Unit) = run("Unlocking…") {
         val wait = lockout.remaining(username)
-        if (wait > 0) throw IllegalStateException("Too many wrong tries. Wait $wait seconds, then try again.")
+        if (wait > 0) {
+            unlockError = username to waitText(wait)
+            return@run
+        }
+        closeLast()
         try {
             val account = withContext(Dispatchers.Default) { store.unlock(username, password, kit) }
             lockout.reset(username)
@@ -302,10 +333,52 @@ class AppState(private val context: Context) {
             throw e
         } catch (e: CryptoError) {
             val now = lockout.recordFailure(username)
-            throw CryptoError((e.message ?: "Wrong master password or Secret Key.") +
-                if (now > 0) " Wait $now seconds before the next try." else "")
+            unlockError = username to (e.message ?: "Wrong master password or Secret Key.") + tryAgainText(now)
         }
     }
+
+    private fun waitText(seconds: Int) = "Too many wrong tries. Wait $seconds seconds, then try again."
+    private fun tryAgainText(seconds: Int) = if (seconds > 0) " Wait $seconds seconds before the next try." else ""
+
+    /**
+     * "Changed it on another device?" (6.0.1): the account on this phone opens
+     * with the master password it has on its server. ``old`` or ``kit`` opens
+     * the Secret Key kept here. ``wrong`` gets what went wrong; nothing was
+     * changed then. ``onRefused``: the server took neither; ``done``: the dialog may go.
+     */
+    fun passwordFromServer(username: String, new: String, old: String, kit: String?, registerAgain: Boolean = false,
+                           onNeedsKit: () -> Unit, onRefused: () -> Unit, done: () -> Unit, wrong: (String) -> Unit): Unit =
+        run("Asking your server…", again = {
+            passwordFromServer(username, new, old, kit, registerAgain = true, onNeedsKit, onRefused, done) { say(it) }
+        }) {
+            try {
+                val wait = if (kit == null) lockout.remaining(username) else 0
+                if (wait > 0) return@run wrong(waitText(wait))
+                closeLast()
+                val account = withContext(Dispatchers.Default) {
+                    AccountSync.passwordFromServer(store, username, new, old, kit, registerAgain)
+                }
+                lockout.reset(username)
+                done()
+                opened(OpenAccount(account), new, bringUnsynced = true)
+            } catch (e: AccountSync.WrongOldPassword) {
+                wrong(e.message + tryAgainText(lockout.recordFailure(username)))
+            } catch (e: SecretKeyNeeded) {
+                onNeedsKit()
+                wrong(e.message ?: "")
+            } catch (e: LoginFailed) {
+                onRefused()
+                wrong(e.message ?: "")
+            } catch (e: LoginForgotten) {
+                done()
+                throw e                                 // the same question as at any other sign-in
+            } catch (e: LocalNetworkRefused) {
+                done()
+                throw e
+            } catch (e: Exception) {
+                wrong(e.message ?: e.javaClass.simpleName)
+            }
+        }
 
     // ------------------------------------------------------------------ the master password and the phrase
     /** Settings -> Change master password: the server first, then this phone; the fingerprint keeps working. */
@@ -392,6 +465,7 @@ class AppState(private val context: Context) {
     fun finishRecovery() {
         val pending = recovered ?: return
         run("Recovering the account…") {
+            closeLast()
             val account = withContext(Dispatchers.Default) { pending.save(store) }
             lockout.reset(account.username)
             recovering = null
@@ -426,6 +500,7 @@ class AppState(private val context: Context) {
      * error is shown, and the sealed copy kept.
      */
     fun unlockWithFingerprint(username: String, password: String) = run("Unlocking…") {
+        closeLast()
         val account = try {
             withContext(Dispatchers.Default) { store.unlock(username, password) }
         } catch (e: CryptoError) {
@@ -435,7 +510,8 @@ class AppState(private val context: Context) {
         opened(OpenAccount(account), password)
     }
 
-    private suspend fun opened(account: OpenAccount, password: String?) {
+    private suspend fun opened(account: OpenAccount, password: String?, bringUnsynced: Boolean = false) {
+        unlockError = null
         if (password != null) Biometric.remember(context, account.account.username, password)
         if (account.account.secretKeyUpgraded) Prefs.phoneLockNoticeDue(context, account.account.username)
         val unreadable = withContext(Dispatchers.IO) {
@@ -454,38 +530,134 @@ class AppState(private val context: Context) {
         if (newer.isNotEmpty()) say("Read only here: “${newer.first().name}” — update to ${newer.first().newerAppText}")
         namesNotice = account.account.namesDamaged
         if (account.account.namesDamaged) return           // the dialog says it; nothing syncs until it is settled
-        if (AccountSync.syncOnUnlock(account.account)) {
-            // As on the PC: by itself after the unlock; questions wait until Sync is pressed.
-            busy = "Syncing…"
-            try {
-                val report = withContext(Dispatchers.IO) {
-                    local.quietly(LocalAccessRules.Moment.AFTER_UNLOCK) { account.sync { _, _ -> null } }
-                }
-                if (open === account) synced(account, report)
-                val waiting = report.leftForLater
-                val listed = vaultListLines(report)
-                if (open !== account) Unit                 // locked meanwhile: the lock screen names no vault
-                else if (report.failed.isNotEmpty()) tell(account, report)
-                else if (waiting.isNotEmpty()) say("Synced. Changes on both sides wait in " + waiting.joinToString(", ") +
-                    ": press Sync to decide.")
-                else if (listed.isNotEmpty()) say(listed.joinToString("\n"))
-            } catch (e: LocalNetworkRefused) {
-                if (e.fresh) local.refused = true
-                else if (!e.dropped && local.front != null) say("Sync did not run: ${e.message}")
-            } catch (e: ServerUnreachable) {
-                // Nobody pressed Sync: the account's line says it, no message at every unlock away from home.
-                if (open === account) offline = true
-            } catch (e: Exception) {
-                say("Sync did not run: ${e.message}")
-            }
-        } else if (account.account.server != null) {
+        if (account.account.server == null) return
+        val left = withContext(Dispatchers.IO) { goesByItself(account) }
+        if (open !== account) return
+        if (AccountSync.syncOnUnlock(account.account) || bringUnsynced) {
+            // As on the PC: by itself after the unlock; questions wait until Sync is pressed. Beside the user (6.0.1).
+            scope.launch { syncQuietly(account, afterUnlock = true) }
+        } else if (left && AccountSync.syncAfterChange(account.account)) {
+            // The app was closed or locked before the last changes went: once now.
+            auto.leftOver(SystemClock.elapsedRealtime())
+            watch()
+        } else {
             // Always, setting or not (owner, 2026-11-30): a vault this account was removed from goes now.
             checkMembership(account)
         }
     }
 
-    /** True while the membership check after an unlock runs: no Sync press runs alongside. */
-    private var checking = false
+    // ------------------------------------------------------------------ syncing by itself (6.0.1)
+    /** "Sync after every change": when. It says nothing to the screen but through [whereText]. */
+    private var auto = AutoSync()
+    private var watcher: Job? = null
+
+    /** Is something here that a sync can bring to the server without a question? */
+    private fun goesByItself(account: OpenAccount): Boolean = try {
+        Unsynced.of(account).any { it.byItself }
+    } catch (e: Exception) {
+        false
+    }
+
+    /** The user saved something: it goes to the server a moment later. */
+    private fun noteChange(account: OpenAccount) {
+        if (account.account.server == null || account.account.namesDamaged ||
+            !AccountSync.syncAfterChange(account.account)) return
+        scope.launch {
+            val left = withContext(Dispatchers.IO) { goesByItself(account) }
+            if (!left || open !== account) return@launch
+            auto.changed(SystemClock.elapsedRealtime())
+            watch()
+        }
+    }
+
+    /** Settings -> Sync after every change. Turned on: what waited goes now. */
+    fun setSyncAfterChange(on: Boolean) {
+        val account = open ?: return
+        AccountSync.setSyncAfterChange(account.account, on)
+        if (on) noteChange(account)
+        else {
+            watcher?.cancel()
+            auto.stop()
+        }
+        changed()
+    }
+
+    /** Wait for the moment [auto] names, then for a moment nobody is typing or being asked something. */
+    private fun watch() {
+        watcher?.cancel()
+        watcher = scope.launch {
+            while (true) {
+                val account = open ?: return@launch
+                val now = SystemClock.elapsedRealtime()
+                val wait = auto.dueIn(now) ?: return@launch
+                // Away for so long that it locks when it comes back: the rest goes after that unlock.
+                if (AwayRules.locks(leftAt, now, Prefs.lockMinutes, away)) return@launch
+                if (wait > 0) delay(wait)
+                else if (!quietMoment()) delay(QUIET_MS)
+                else {
+                    // on its own: a later change starts this watch again, not the sync
+                    scope.launch { syncQuietly(account, afterUnlock = false) }
+                    return@launch
+                }
+            }
+        }
+    }
+
+    /** No form, no dialog and nothing else running. */
+    private fun quietMoment(): Boolean = busy == null && question == null && loginQuestion == null && serverAway == null &&
+        syncTrouble == null && onlyHere == null && !namesNotice && !phoneLockNotice && local.prompt == null && !local.refused &&
+        OpenDialogs.none && AutoSyncRules.mayRunOn(screen)
+
+    /**
+     * A sync nobody pressed for: the user goes on meanwhile, and what they save
+     * stays ([OpenAccount.sync]). No question, no "Syncing…", no word when it
+     * went well. ``afterUnlock``: "Sync when I unlock", which says a little more.
+     */
+    private suspend fun syncQuietly(account: OpenAccount, afterUnlock: Boolean) {
+        if (open !== account || account.account.server == null) return
+        val mine = auto
+        mine.started()
+        val moment = if (afterUnlock) LocalAccessRules.Moment.AFTER_UNLOCK else LocalAccessRules.Moment.NEVER_ASK
+        var how = AutoSync.Ended.DONE
+        var text: String? = null
+        var news = emptyList<String>()
+        try {
+            val report = withContext(Dispatchers.IO) { local.quietly(moment) { account.sync { _, _ -> null } } }
+            if (open !== account) return                   // locked meanwhile: the lock screen names no vault
+            synced(account, report)
+            val listed = vaultListLines(report)
+            news = if (afterUnlock) listed else SyncSummary.lostVaults(report)
+            if (report.failed.isNotEmpty()) how = AutoSync.Ended.ERROR
+            text = SyncSummary.waiting(report, toCheckToo = !afterUnlock)
+        } catch (e: LocalNetworkRefused) {
+            how = AutoSync.Ended.UNREACHABLE
+            if (afterUnlock && open === account) {
+                if (e.fresh) local.refused = true
+                else if (!e.dropped && local.front != null) say("Sync did not run: ${e.message}")
+            }
+        } catch (e: ServerUnreachable) {
+            // Nobody pressed Sync: the account's line says it, no message at every change away from home.
+            how = AutoSync.Ended.UNREACHABLE
+            if (open === account) offline = true
+        } catch (e: Exception) {
+            how = AutoSync.Ended.by(e)
+            text = if (how == AutoSync.Ended.REFUSED) e.message else "Sync did not run: ${e.message}"
+        } finally {
+            if (open === account) ended(account, mine, how, text, news)
+        }
+    }
+
+    /** After every sync, pressed or not: what the account's line says, and whether another one follows. */
+    private suspend fun ended(account: OpenAccount, mine: AutoSync, how: AutoSync.Ended, text: String? = null,
+                              news: List<String> = emptyList(), pressed: Boolean = false) {
+        val left = withContext(Dispatchers.IO) { goesByItself(account) }
+        if (open !== account || auto !== mine) return
+        val said = news + listOfNotNull(mine.ended(SystemClock.elapsedRealtime(), how, left, text, pressed))
+        if (said.isNotEmpty()) say(said.joinToString("\n"))
+        if (!AccountSync.syncAfterChange(account.account)) mine.stop()
+        changed()
+        watch()
+    }
 
     /**
      * Right after every unlock (OpenAccount.checkMembership), quietly: a
@@ -494,8 +666,6 @@ class AppState(private val context: Context) {
      * reached leaves everything as it was, and says nothing.
      */
     private fun checkMembership(account: OpenAccount) {
-        if (checking) return
-        checking = true
         scope.launch {
             try {
                 val removed = withContext(Dispatchers.IO) {
@@ -513,8 +683,6 @@ class AppState(private val context: Context) {
                 if (open === account) offline = true                          // the account's line says it
             } catch (e: Exception) {
                 // the login refused: the vaults stay until the server answers
-            } finally {
-                checking = false
             }
         }
     }
@@ -575,7 +743,12 @@ class AppState(private val context: Context) {
         serverAway = null
         syncTrouble = null
         loginQuestion = null
+        onlyHere = null
+        unlockError = null
+        watcher?.cancel()
+        auto = AutoSync()
         val name = open?.account?.username
+        open?.let { last = it }                         // its sync may end; nothing starts any more
         open = null
         vaultId = null
         if (name != null) screen = Screen.Unlock(name) else home()
@@ -597,20 +770,28 @@ class AppState(private val context: Context) {
         leftAt = null
         // Back in front: whatever picker or prompt was open is closed now, so the next leaving counts.
         away = false
+        watch()                 // a sync that waited while the app was away
         changed()               // what other apps changed meanwhile (the autofill choice) is shown again
     }
 
     // ------------------------------------------------------------------ changing
-    /** A change to the open account, on a worker thread; the lists are drawn again after. */
-    fun change(what: String = "Saving…", work: (OpenAccount) -> Unit) {
+    /**
+     * A change to the open account, on a worker thread; the lists are drawn
+     * again after. ``done``: only when it was saved.
+     */
+    fun change(what: String = "Saving…", done: () -> Unit = {}, work: (OpenAccount) -> Unit) {
         val account = open ?: return
-        run(what) { withContext(Dispatchers.IO) { work(account) } }
+        run(what) {
+            withContext(Dispatchers.IO) { work(account) }
+            if (open !== account) return@run
+            done()
+            noteChange(account)
+        }
     }
 
     fun sync(registerAgain: Boolean = false) {
         val account = open ?: return
         if (account.account.server == null) return say("This account is not on a server.")
-        if (checking) return say("A sync is already running")
         run("Syncing…", again = { sync(registerAgain = true) }) {
             try {
                 tell(account, syncNow(account, registerAgain))
@@ -623,8 +804,24 @@ class AppState(private val context: Context) {
         }
     }
 
-    /** One Sync of every vault; [tell] says what it did. Conflicts are asked in [question]. */
+    /** One Sync of every vault; [tell] says what it did. Conflicts are asked in [question]. One that runs by itself is waited for. */
     private suspend fun syncNow(account: OpenAccount, registerAgain: Boolean = false): OpenAccount.SyncReport {
+        val mine = auto
+        mine.started()
+        var how = AutoSync.Ended.ERROR
+        try {
+            val report = syncAsking(account, registerAgain)
+            how = AutoSync.Ended.DONE
+            return report
+        } catch (e: Exception) {
+            how = AutoSync.Ended.by(e)
+            throw e
+        } finally {
+            if (open === account) ended(account, mine, how, pressed = true)
+        }
+    }
+
+    private suspend fun syncAsking(account: OpenAccount, registerAgain: Boolean): OpenAccount.SyncReport {
         val report = withContext(Dispatchers.IO) {
             account.sync(registerAgain = registerAgain) { name, result ->
                 val asked = Question(name, result, CompletableDeferred())
@@ -648,6 +845,7 @@ class AppState(private val context: Context) {
         val question = loginQuestion ?: return
         loginQuestion = null
         if (registerAgain) question.again()
+        else if (question.no != null) question.no.invoke()
         else if (open != null) say(LoginQuestion.NOT_SYNCED)
     }
 
@@ -698,8 +896,99 @@ class AppState(private val context: Context) {
     fun disconnect() {
         val account = open ?: return
         run("Saving…") {
-            withContext(Dispatchers.IO) { account.account.setServer(null) }
+            withContext(Dispatchers.IO) { account.account.atServer { account.account.setServer(null) } }
+            auto.stop()
             say("This phone no longer syncs the account. The server's copy is kept.")
+        }
+    }
+
+    // ------------------------------------------------------------------ log out of this device (6.0.1)
+    /** The master password, typed for something in a dialog that stays up: ``wrong`` says it there. */
+    fun prove(password: String, wrong: (String) -> Unit, ok: (MasterProof) -> Unit) {
+        val account = open?.account ?: return
+        var proof: MasterProof? = null
+        // not locked meanwhile; and [ok] may start the next thing
+        run("Checking…", after = { proof?.let { if (open?.account === account) ok(it) } }) {
+            try {
+                proof = withContext(Dispatchers.Default) { account.prove(password) }
+            } catch (e: Exception) {
+                wrong(e.message ?: "That is not the master password.")
+            }
+        }
+    }
+
+    /**
+     * The password was right ([proof]): a sync as if Sync was pressed, then the
+     * account leaves this phone -- only if everything is known to be on the
+     * server. Else [onlyHere] says what would be lost, and nothing happens
+     * until the user decides.
+     */
+    fun logOut(proof: MasterProof, registerAgain: Boolean = false) {
+        val account = open?.takeIf { it.account === proof.account } ?: return
+        run("Logging out…") {
+            var report: OpenAccount.SyncReport? = null
+            var error: String? = null
+            try {
+                report = syncNow(account, registerAgain)
+            } catch (e: LoginForgotten) {
+                if (open !== account) return@run
+                loginQuestion = LoginQuestion({ logOut(proof, registerAgain = true) }, no = {
+                    run("Checking…") { askBeforeLeaving(account, null, "The server does not know this account's login any more.") }
+                })
+                return@run
+            } catch (e: Exception) {
+                error = e.message ?: e.javaClass.simpleName
+            }
+            if (open !== account) return@run               // locked meanwhile: nothing was removed
+            val clear = withContext(Dispatchers.IO) { OnlyHere.of(account, report, error) } == null
+            // Looked at once more in the same step: a change saved since the sync stops it.
+            if (clear && withContext(Dispatchers.IO) { account.leave(anyway = false) }) loggedOut(account)
+            else askBeforeLeaving(account, report, error)
+        }
+    }
+
+    private suspend fun askBeforeLeaving(account: OpenAccount, report: OpenAccount.SyncReport?, error: String?) {
+        val found = withContext(Dispatchers.IO) { OnlyHere.of(account, report, error) } ?: OnlyHere(OnlyHere.NOT_ALL, emptyList())
+        if (open === account) onlyHere = found
+    }
+
+    fun stayLoggedIn() {
+        onlyHere = null
+    }
+
+    fun logOutAnyway() {
+        val account = open ?: return
+        if (onlyHere == null) return
+        onlyHere = null
+        run("Logging out…") {
+            withContext(Dispatchers.IO) { account.leave(anyway = true) }
+            loggedOut(account)
+        }
+    }
+
+    /** What else this phone kept for the account goes too, as when an account is removed. */
+    private fun loggedOut(account: OpenAccount) {
+        forgetOnPhone(account.account.username)
+        if (open === account) lock()
+        home()
+        say("Logged out. Your account is still on the server.")
+    }
+
+    private fun forgetOnPhone(name: String) {
+        Biometric.turnOff(context, name)
+        Prefs.phoneLockNoticeForget(context, name)
+        Prefs.setLastSynced(context, name, null)
+        lockout.reset(name)
+    }
+
+    /** An account on this phone only is deleted for good; the caller warned and has the password. */
+    fun removeAccount(proof: MasterProof) {
+        val account = open?.takeIf { it.account === proof.account && it.account.server == null } ?: return
+        run("Removing the account…") {
+            withContext(Dispatchers.IO) { account.leave(anyway = true) }
+            forgetOnPhone(account.account.username)
+            if (open === account) lock()
+            home()
         }
     }
 
@@ -737,5 +1026,7 @@ class AppState(private val context: Context) {
         /** state.vaultId for "All vaults". */
         const val ALL = "*all*"
         const val DROP_NEW_ACCOUNT_MS = 10 * 60_000L
+        /** How often a sync that is due looks whether the form or dialog in its way is closed. */
+        const val QUIET_MS = 500L
     }
 }

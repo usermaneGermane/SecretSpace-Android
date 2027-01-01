@@ -2,6 +2,20 @@
 
 Every released version of SecretSpace-Android, newest first. Built from the [GitHub releases](https://github.com/usermaneGermane/SecretSpace-Android/releases). Download, install and checksum notes are left out: they are on each release page. Pre-releases (test versions) are marked.
 
+## [6.0.1](https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v6.0.1) - 2027-01-01
+
+**SecretSpace for Android 6.0.1:** syncs by itself.
+
+- **Syncs after every change.** Add, edit, move, archive, restore or delete an entry, and a moment later it is on your server. You can go on working meanwhile. *Settings → Sync server → Sync after every change* turns it off, for this phone and account.
+- **It never interrupts you.** It waits while a form or a dialog is open, and questions wait until you press Sync. If your server can't be reached, the line under your name says *Not synced yet, will try again*; the app tries every five minutes while it is unlocked, and after the next unlock.
+- **Nothing you save during a sync is lost.** Until now a change saved in the moment a sync ended could be overwritten. An open form also no longer puts back what another device changed in the fields you did not touch.
+- **Log out of this device** (Settings) takes the place of *Remove this account from this phone* for an account on a server. It syncs first. If something is only on this phone, it says which vaults and how many entries, and removes nothing until you decide.
+- **“Changed it on another device?”** After a wrong master password, an account on a server can take over the new master password from there. What was not synced yet stays on the phone and is synced then.
+
+No change to the vault format or its encryption. The server stays on 6.0.0.
+
+**Works with** SecretSpace server 6.0.0 and newer, and every 6.x app.
+
 ## [6.0.0](https://github.com/usermaneGermane/SecretSpace-Android/releases/tag/v6.0.0) - 2026-12-30
 
 **SecretSpace for Android 6.0.0:** a login for one server only.
