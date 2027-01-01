@@ -281,7 +281,10 @@ class VaultSync(val account: Account, var server: AccountServer? = null, vaultId
             }
             revision = server!!.putVault(file.hex, file.encryptForServer(merged), revision)
         }
-        account.onDisk { file.saveBase(merged, baseOrigin(server!!.url, revision)) }
+        // What a reader has of their own, from before they were one, never got to the server: the base must not say
+        // so, or a log out would lose it without a word.
+        val agreed = if (!file.canWrite && (r.needsPush || logOut)) remoteCopy ?: merged else merged
+        account.onDisk { file.saveBase(agreed, baseOrigin(server!!.url, revision)) }
         return merged
     }
 

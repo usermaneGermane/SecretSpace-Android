@@ -121,6 +121,28 @@ class Sync601Test {
         assertEquals(emptyList(), unsynced(p.again()))
     }
 
+    /** Changed in a shared vault, and read only there before the sync: a log out names it, however many syncs later. */
+    @Test fun whatAReaderChangedBeforeStaysOnlyHere() {
+        val owner = Lab.phone("own")
+        val p = Lab.phone("rd")
+        Lab.sync(owner.open)
+        Lab.sync(p.open)
+        val team = owner.open.createVault("Team")
+        Lab.sync(owner.open)
+        owner.open.share(team, owner.open.lookUp(p.who), AccountStore.ROLE_EDITOR)
+        Lab.sync(p.open)
+        p.open.add(team, "Own", "me", "x")
+        owner.open.setRole(team, p.who, AccountStore.ROLE_READER)
+        repeat(3) {
+            val report = Lab.sync(p.open)
+            assertEquals(listOf<Pair<String, Int?>>("Team" to 1), unsynced(p.open))
+            assertFalse(Unsynced.of(p.open).single().byItself, "no sync can send it")
+            assertContains(OnlyHere.of(p.open, report)!!.text, "1 entry changed here")
+        }
+        assertFalse(p.open.leave(anyway = false))
+        assertEquals(emptyList(), unsynced(owner.open))
+    }
+
     /** Sent, but cut off before this phone noted it: the next sync notes it, and it does not look unsynced for ever. */
     @Test fun aSyncCutOffAfterSendingIsMadeGood() {
         val p = Lab.phone("cut")
